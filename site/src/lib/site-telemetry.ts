@@ -16,10 +16,13 @@
  *   - running outside `mcp2cli.dev` (dev previews stay silent)
  */
 
-import { trace } from '@opentelemetry/api';
+import { context, trace } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
-import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { WebTracerProvider } from '@opentelemetry/sdk-trace-web';
+import {
+  BatchSpanProcessor,
+  StackContextManager,
+  TracerProvider,
+} from '@opentelemetry/sdk-trace';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 
 const OTLP_ENDPOINT = 'https://telemetry.mcp2cli.dev/v1/traces';
@@ -70,7 +73,7 @@ export function initSiteTelemetry(): void {
 
   const sessionId = getSessionId();
 
-  const provider = new WebTracerProvider({
+  const provider = new TracerProvider({
     resource: resourceFromAttributes({
       'service.name': SERVICE_NAME,
       'service.namespace': SERVICE_NAMESPACE,
@@ -78,17 +81,19 @@ export function initSiteTelemetry(): void {
       'session.id': sessionId,
     }),
     spanProcessors: [
-      new BatchSpanProcessor(
-        new OTLPTraceExporter({ url: OTLP_ENDPOINT }),
-        {
-          maxExportBatchSize: 20,
-          scheduledDelayMillis: 1500,
-          exportTimeoutMillis: 4000,
-        },
-      ),
+      new BatchSpanProcessor({
+        exporter: new OTLPTraceExporter({ url: OTLP_ENDPOINT }),
+        maxExportBatchSize: 20,
+        scheduledDelayMillis: 1500,
+        exportTimeoutMillis: 4000,
+      }),
     ],
   });
-  provider.register();
+  // OTel JS 3.x folded sdk-trace-base/sdk-trace-web into
+  // @opentelemetry/sdk-trace and dropped `provider.register()`; register
+  // the provider + browser-safe context manager explicitly instead.
+  context.setGlobalContextManager(new StackContextManager().enable());
+  trace.setGlobalTracerProvider(provider);
 
   const tracer = trace.getTracer(TRACER_NAME);
 
