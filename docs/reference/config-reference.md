@@ -54,6 +54,12 @@ logging:
 auth:
   browser_open_command: "xdg-open"           # For OAuth browser flows (null = disabled)
   token_store_file: null                     # Custom token path (auto-derived if null)
+  # clients:                                 # Pre-registered OAuth clients, keyed by AS issuer
+  #   "https://auth.example.com":
+  #     client_id: mcp2cli-acme
+  #     client_secret_env: ACME_OAUTH_CLIENT_SECRET
+  # client_metadata_url: https://example.com/mcp2cli/client.json   # Client ID Metadata Document
+  # redirect_port: 33418                     # Fixed loopback callback port
 
 events:
   enable_stdio_events: true                  # Human-readable events on stderr
@@ -280,6 +286,45 @@ Command to open URLs in the browser (for OAuth flows). Examples: `xdg-open`, `op
 | `string \| null` | `null` (auto-derived) |
 
 Custom path for token storage. If null, defaults to `instances/<name>/tokens.json`.
+
+#### `auth.clients`
+
+| Type | Default |
+|------|---------|
+| `map<issuer, client>` | `{}` |
+
+Pre-registered OAuth clients, keyed by the authorization server's issuer identifier exactly as it appears in its metadata (e.g. `https://auth.example.com` — no trailing slash unless the issuer has one). Used before any other registration mechanism, and only for that issuer. Each entry:
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `client_id` | `string` (required) | The registered client id |
+| `client_secret` | `string \| null` | Secret for confidential clients (prefer `client_secret_env`) |
+| `client_secret_env` | `string \| null` | Environment variable holding the secret; mutually exclusive with `client_secret` |
+| `redirect_uri` | `string \| null` | The loopback redirect URI registered for the client (`http://127.0.0.1:<port>/<path>`; omit the port to accept any). Default `http://127.0.0.1:<ephemeral>/callback` |
+
+```yaml
+auth:
+  clients:
+    "https://auth.example.com":
+      client_id: mcp2cli-acme
+      client_secret_env: ACME_OAUTH_CLIENT_SECRET
+```
+
+#### `auth.client_metadata_url`
+
+| Type | Default |
+|------|---------|
+| `string \| null` | `null` |
+
+HTTPS URL (with a path, no fragment) of a [Client ID Metadata Document](../features/authentication.md#client-id-metadata-document) describing this CLI. Used as the `client_id` when the authorization server advertises `client_id_metadata_document_supported` and no `auth.clients` entry matches. The document must list at least one loopback `redirect_uris` entry.
+
+#### `auth.redirect_port`
+
+| Type | Default |
+|------|---------|
+| `integer \| null` | `null` (ephemeral port) |
+
+Fixed port for the loopback OAuth redirect URI (`http://127.0.0.1:<port>/callback`), for authorization servers that match redirect URIs exactly.
 
 ---
 

@@ -1,3 +1,10 @@
+//! Browser OAuth login (MCP 2026-07-28 authorization): Protected Resource
+//! Metadata discovery, authorization-server metadata discovery with
+//! issuer validation, client registration (pre-registered → Client ID
+//! Metadata Document → DCR, see [`super::registration`]), scope
+//! selection, authorization code + PKCE S256 on a loopback redirect with
+//! RFC 9207 `iss` validation, and the code exchange.
+
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -8,10 +15,19 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::{Deserialize, Serialize};
+use jiff::Timestamp;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use url::{Url, form_urlencoded};
+use url::Url;
 use uuid::Uuid;
+
+use super::challenge::{BearerChallenge, split_scopes, union_scopes};
+use super::registration::{
+    self, BoundRedirect, ClientChoice, RegistrationSupport, bind_redirect, choose_client,
+};
+use super::token::{ClientAuth, TokenError, expires_at, token_request};
+use crate::config::AuthConfig;
+use crate::runtime::{StoredClientRegistration, StoredToken, TokenStore};
 
 #[derive(Debug, Clone)]
 pub struct OAuthLoginOptions {
@@ -19,6 +35,30 @@ pub struct OAuthLoginOptions {
     pub browser_open_command: Option<String>,
     pub timeout: Duration,
     pub client_name: String,
+    /// Pre-registered clients, Client ID Metadata Document URL, redirect port.
+    pub auth: AuthConfig,
+    /// Where DCR registrations are persisted per issuer (`None` = don't).
+    pub registration_store: Option<(TokenStore, String)>,
+    /// Scopes to request on top of the default selection (`auth login
+    /// --scope`, or the scopes of a runtime `insufficient_scope` challenge).
+    pub extra_scopes: Option<String>,
+    /// The token being replaced, so re-authorization keeps its scopes.
+    pub previous: Option<StoredToken>,
+}
+
+impl OAuthLoginOptions {
+    pub fn new(endpoint: String, client_name: String, timeout: Duration) -> Self {
+        Self {
+            endpoint,
+            browser_open_command: None,
+            timeout,
+            client_name,
+            auth: AuthConfig::default(),
+            registration_store: None,
+            extra_scopes: None,
+            previous: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +67,11 @@ pub struct OAuthLoginResult {
     pub account: Option<String>,
     pub issuer: String,
     pub expires_in: Option<u64>,
+    /// The token record to persist (refresh material included).
+    pub token: StoredToken,
+    /// `pre_registered`, `client_id_metadata_document`, or
+    /// `dynamic_client_registration`.
+    pub client_registration: &'static str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,32 +95,51 @@ struct AuthorizationServerMetadata {
     scopes_supported: Vec<String>,
     #[serde(default)]
     code_challenge_methods_supported: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct ClientRegistrationRequest {
-    redirect_uris: Vec<String>,
-    client_name: String,
-    grant_types: Vec<String>,
-    response_types: Vec<String>,
-    token_endpoint_auth_method: String,
+    #[serde(default)]
+    token_endpoint_auth_methods_supported: Vec<String>,
+    #[serde(default)]
+    client_id_metadata_document_supported: bool,
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: bool,
 }
 
 #[derive(Debug, Deserialize)]
 struct ClientRegistrationResponse {
     client_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct TokenResponse {
-    access_token: String,
-    token_type: String,
     #[serde(default)]
-    expires_in: Option<u64>,
+    client_secret: Option<String>,
+    #[serde(default)]
+    client_secret_expires_at: Option<i64>,
+    #[serde(default)]
+    redirect_uris: Vec<String>,
+    #[serde(default)]
+    token_endpoint_auth_method: Option<String>,
 }
 
 struct CallbackData {
     code: String,
+}
+
+/// What the loopback callback must look like to be accepted.
+#[derive(Debug, Clone)]
+struct CallbackExpectation {
+    /// Path of the redirect URI (`/callback` by default).
+    path: String,
+    state: String,
+    /// Issuer recorded from validated AS metadata before redirecting.
+    issuer: String,
+    /// AS metadata `authorization_response_iss_parameter_supported`.
+    iss_required: bool,
+}
+
+/// The client identity resolved for this login.
+struct ResolvedClient {
+    auth: ClientAuth,
+    redirect: BoundRedirect,
+    method: &'static str,
+    /// Set when the client came from (or was just written to) the DCR cache,
+    /// so a rejected registration can be forgotten.
+    dynamic: bool,
 }
 
 pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
@@ -86,53 +150,68 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
     // same corporate TLS-inspection proxies the MCP transport does.
     let agent = crate::tls::http_agent(options.timeout, None);
 
-    let protected = discover_protected_resource(&agent, &endpoint_url)?;
-    let auth_server_url = protected.authorization_servers.first().ok_or_else(|| {
-        anyhow!("protected resource metadata did not include authorization_servers")
-    })?;
-    let metadata = discover_authorization_server(&agent, auth_server_url)?;
+    let challenge = probe_challenge(&agent, endpoint_url.as_str())?;
+    let protected = discover_protected_resource(&agent, &endpoint_url, challenge.as_ref())?;
+    let auth_server_url = select_authorization_server(&protected, &options.auth)?;
+    let metadata = discover_authorization_server(&agent, &auth_server_url)?;
 
+    // PKCE S256 is mandatory: refuse servers that do not advertise it
+    // (absent `code_challenge_methods_supported` included).
     if !metadata
         .code_challenge_methods_supported
         .iter()
         .any(|method| method == "S256")
     {
         return Err(anyhow!(
-            "authorization server does not advertise PKCE S256 support"
+            "authorization server {} does not advertise PKCE S256 support (code_challenge_methods_supported); refusing to authorize",
+            metadata.issuer
         ));
     }
 
-    let registration_endpoint = metadata.registration_endpoint.as_ref().ok_or_else(|| {
-        anyhow!("authorization server does not advertise a dynamic registration endpoint")
-    })?;
-
-    let listener =
-        TcpListener::bind("127.0.0.1:0").context("failed to bind local OAuth callback listener")?;
-    let redirect_uri = format!(
-        "http://127.0.0.1:{}/callback",
-        listener.local_addr()?.port()
-    );
-
-    let client = register_client(
-        &agent,
-        registration_endpoint,
-        &redirect_uri,
-        &options.client_name,
-    )?;
-
-    let verifier = pkce_verifier();
-    let challenge = pkce_challenge(&verifier);
-    let state = Uuid::new_v4().to_string();
     let resource = protected
         .resource
         .clone()
         .unwrap_or_else(|| options.endpoint.clone());
-    let scopes = select_scopes(&protected, &metadata);
+    let previous_scope = options
+        .previous
+        .as_ref()
+        .filter(|previous| {
+            previous
+                .issuer
+                .as_deref()
+                .is_none_or(|issuer| issuer == metadata.issuer)
+        })
+        .and_then(|previous| {
+            union_scopes([
+                previous.requested_scope.as_deref(),
+                previous.scope.as_deref(),
+            ])
+        });
+    let scopes = select_scopes(
+        challenge.as_ref().and_then(|c| c.scope.as_deref()),
+        &protected.scopes_supported,
+        &metadata.scopes_supported,
+        previous_scope.as_deref(),
+        options.extra_scopes.as_deref(),
+    );
+
+    let client = resolve_client(&agent, &options, &metadata)?;
+    eprintln!(
+        "Using OAuth client {} ({}) at {}",
+        client.auth.client_id,
+        client.method.replace('_', " "),
+        metadata.issuer
+    );
+
+    let verifier = pkce_verifier();
+    let challenge_value = pkce_challenge(&verifier);
+    let state = Uuid::new_v4().to_string();
+    let redirect_uri = client.redirect.redirect_uri.clone();
     let authorization_url = authorization_url(
         &metadata.authorization_endpoint,
-        &client.client_id,
+        &client.auth.client_id,
         &redirect_uri,
-        &challenge,
+        &challenge_value,
         &state,
         &resource,
         scopes.as_deref(),
@@ -145,38 +224,292 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
         eprintln!("Open the URL above manually, then complete the login in your browser.");
     }
 
-    let callback = wait_for_callback(listener, &state, &metadata.issuer, options.timeout)?;
-    let token = exchange_code(
-        &agent,
-        &metadata.token_endpoint,
-        &client.client_id,
-        &redirect_uri,
-        &callback.code,
-        &verifier,
-        &resource,
-    )?;
+    let expectation = CallbackExpectation {
+        path: client.redirect.path.clone(),
+        state,
+        issuer: metadata.issuer.clone(),
+        iss_required: metadata.authorization_response_iss_parameter_supported,
+    };
+    let callback = wait_for_callback(client.redirect.listener, &expectation, options.timeout)?;
 
-    if !token.token_type.eq_ignore_ascii_case("bearer") {
-        return Err(anyhow!(
-            "authorization server returned unsupported token_type {}",
-            token.token_type
-        ));
-    }
+    let form = vec![
+        ("grant_type", "authorization_code".to_owned()),
+        ("code", callback.code),
+        ("redirect_uri", redirect_uri),
+        ("code_verifier", verifier),
+        ("resource", resource.clone()),
+    ];
+    let token = match token_request(&agent, &metadata.token_endpoint, form, &client.auth) {
+        Ok(token) => token,
+        Err(error) => {
+            if error.is_invalid_client()
+                && client.dynamic
+                && let Some((store, config_name)) = &options.registration_store
+            {
+                // The server no longer knows this registration; forget it
+                // so the next login registers afresh.
+                let _ = store.set_registration_blocking(config_name, &metadata.issuer, None);
+                return Err(anyhow!(
+                    "{error}; the stored dynamic client registration was discarded — run `auth login` again to re-register"
+                ));
+            }
+            return Err(token_error(error, "failed to exchange authorization code"));
+        }
+    };
+
+    let now = Timestamp::now();
+    let granted_scope = token.scope.clone().or_else(|| scopes.clone());
+    let stored = StoredToken {
+        bearer_token: token.access_token.clone(),
+        account: Some(format!("oauth:{}", metadata.issuer)),
+        updated_at: now,
+        refresh_token: token.refresh_token.clone(),
+        expires_at: expires_at(now, token.expires_in),
+        scope: granted_scope,
+        requested_scope: scopes,
+        issuer: Some(metadata.issuer.clone()),
+        token_endpoint: Some(metadata.token_endpoint.clone()),
+        client_id: Some(client.auth.client_id.clone()),
+        resource: Some(resource),
+        token_endpoint_auth_method: Some(client.auth.method.clone()),
+    };
 
     Ok(OAuthLoginResult {
         access_token: token.access_token,
-        account: Some(format!("oauth:{}", metadata.issuer)),
+        account: stored.account.clone(),
         issuer: metadata.issuer,
         expires_in: token.expires_in,
+        token: stored,
+        client_registration: client.method,
     })
+}
+
+fn token_error(error: TokenError, context: &str) -> anyhow::Error {
+    match error {
+        TokenError::Other(error) => error.context(context.to_owned()),
+        other => anyhow!("{context}: {other}"),
+    }
+}
+
+/// Pick the authorization server from Protected Resource Metadata: one we
+/// hold pre-registered credentials for, else the first listed.
+fn select_authorization_server(
+    protected: &ProtectedResourceMetadata,
+    auth: &AuthConfig,
+) -> Result<String> {
+    protected
+        .authorization_servers
+        .iter()
+        .find(|server| auth.clients.contains_key(server.as_str()))
+        .or_else(|| protected.authorization_servers.first())
+        .cloned()
+        .ok_or_else(|| anyhow!("protected resource metadata did not include authorization_servers"))
+}
+
+/// Resolve the client identity and bind the loopback redirect for it.
+fn resolve_client(
+    agent: &ureq::Agent,
+    options: &OAuthLoginOptions,
+    metadata: &AuthorizationServerMetadata,
+) -> Result<ResolvedClient> {
+    let issuer = metadata.issuer.as_str();
+    let stored = match &options.registration_store {
+        Some((store, config_name)) => store
+            .registration_blocking(config_name, issuer)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "failed to read stored client registration");
+                None
+            }),
+        None => None,
+    };
+    if !options.auth.clients.is_empty() && !options.auth.clients.contains_key(issuer) {
+        eprintln!(
+            "note: auth.clients has no entry for authorization server {issuer}; pre-registered credentials are bound to their issuer and will not be used"
+        );
+    }
+    let choice = choose_client(
+        issuer,
+        &options.auth,
+        RegistrationSupport {
+            client_id_metadata_document_supported: metadata.client_id_metadata_document_supported,
+            registration_endpoint: metadata.registration_endpoint.as_deref(),
+        },
+        stored,
+        Timestamp::now(),
+    )?;
+    let method = choice.method();
+    let redirect_port = options.auth.redirect_port;
+
+    match choice {
+        ClientChoice::PreRegistered {
+            client_id,
+            client_secret,
+            redirect_uri,
+        } => {
+            let candidates: Vec<String> = redirect_uri.into_iter().collect();
+            let redirect = bind_redirect(&candidates, redirect_port)?.ok_or_else(|| {
+                anyhow!(
+                    "could not listen on the pre-registered redirect URI {} (port in use?)",
+                    candidates.join(", ")
+                )
+            })?;
+            let auth_method = registration::token_endpoint_auth_method(
+                client_secret.is_some(),
+                &metadata.token_endpoint_auth_methods_supported,
+            );
+            Ok(ResolvedClient {
+                auth: ClientAuth {
+                    client_id,
+                    client_secret,
+                    method: auth_method.to_owned(),
+                },
+                redirect,
+                method,
+                dynamic: false,
+            })
+        }
+        ClientChoice::MetadataDocument { client_id } => {
+            let document: serde_json::Value = get_json(agent, &client_id).with_context(|| {
+                format!("failed to fetch the client metadata document {client_id}")
+            })?;
+            let candidates = registration::metadata_document_redirects(&document, &client_id)?;
+            let redirect = bind_redirect(&candidates, redirect_port)?.ok_or_else(|| {
+                anyhow!(
+                    "could not listen on any redirect URI from the client metadata document ({}); ports in use?",
+                    candidates.join(", ")
+                )
+            })?;
+            Ok(ResolvedClient {
+                auth: ClientAuth::public(client_id),
+                redirect,
+                method,
+                dynamic: false,
+            })
+        }
+        ClientChoice::StoredDynamic(stored) => {
+            if let Some(redirect) = bind_redirect(&stored.redirect_uris, None)? {
+                let auth_method = stored
+                    .token_endpoint_auth_method
+                    .clone()
+                    .unwrap_or_else(|| {
+                        registration::token_endpoint_auth_method(
+                            stored.client_secret.is_some(),
+                            &metadata.token_endpoint_auth_methods_supported,
+                        )
+                        .to_owned()
+                    });
+                return Ok(ResolvedClient {
+                    auth: ClientAuth {
+                        client_id: stored.client_id,
+                        client_secret: stored.client_secret,
+                        method: auth_method,
+                    },
+                    redirect,
+                    method,
+                    dynamic: true,
+                });
+            }
+            // The registered loopback port is taken: register again.
+            let endpoint = metadata
+                .registration_endpoint
+                .clone()
+                .ok_or_else(|| anyhow!("authorization server lost its registration_endpoint"))?;
+            register_dynamic(agent, options, metadata, &endpoint, method)
+        }
+        ClientChoice::RegisterDynamic {
+            registration_endpoint,
+        } => register_dynamic(agent, options, metadata, &registration_endpoint, method),
+    }
+}
+
+fn register_dynamic(
+    agent: &ureq::Agent,
+    options: &OAuthLoginOptions,
+    metadata: &AuthorizationServerMetadata,
+    registration_endpoint: &str,
+    method: &'static str,
+) -> Result<ResolvedClient> {
+    let redirect = bind_redirect(&[], options.auth.redirect_port)?
+        .ok_or_else(|| anyhow!("failed to bind local OAuth callback listener"))?;
+    let request = registration::dcr_request(&redirect.redirect_uri, &options.client_name);
+    let response: ClientRegistrationResponse = agent
+        .post(registration_endpoint)
+        .send_json(serde_json::to_value(request)?)
+        .map_err(ureq_error)
+        .and_then(read_json_response)
+        .with_context(|| {
+            format!(
+                "dynamic client registration at {registration_endpoint} failed (if the server rejects native loopback redirect URIs, configure a pre-registered client under auth.clients instead)"
+            )
+        })?;
+    let auth_method = response
+        .token_endpoint_auth_method
+        .clone()
+        .filter(|method| response.client_secret.is_some() || method == "none")
+        .unwrap_or_else(|| {
+            registration::token_endpoint_auth_method(
+                response.client_secret.is_some(),
+                &metadata.token_endpoint_auth_methods_supported,
+            )
+            .to_owned()
+        });
+    if let Some((store, config_name)) = &options.registration_store {
+        let redirect_uris = if response.redirect_uris.is_empty() {
+            vec![redirect.redirect_uri.clone()]
+        } else {
+            response.redirect_uris.clone()
+        };
+        let stored = StoredClientRegistration {
+            client_id: response.client_id.clone(),
+            client_secret: response.client_secret.clone(),
+            client_secret_expires_at: response.client_secret_expires_at,
+            redirect_uris,
+            token_endpoint_auth_method: Some(auth_method.clone()),
+            registered_at: Timestamp::now(),
+        };
+        if let Err(error) =
+            store.set_registration_blocking(config_name, &metadata.issuer, Some(stored))
+        {
+            tracing::warn!(%error, "failed to persist dynamic client registration");
+        }
+    }
+    Ok(ResolvedClient {
+        auth: ClientAuth {
+            client_id: response.client_id,
+            client_secret: response.client_secret,
+            method: auth_method,
+        },
+        redirect,
+        method,
+        dynamic: true,
+    })
+}
+
+/// Probe the MCP endpoint unauthenticated and return its `Bearer` challenge
+/// (if it answered with one) — the source of `resource_metadata` and of the
+/// initial `scope`.
+fn probe_challenge(agent: &ureq::Agent, endpoint: &str) -> Result<Option<BearerChallenge>> {
+    match agent.get(endpoint).call() {
+        Ok(response) if response.status().is_success() => Ok(None),
+        Ok(response) => Ok(response
+            .headers()
+            .get_all("www-authenticate")
+            .iter()
+            .filter_map(|header| header.to_str().ok())
+            .find_map(BearerChallenge::parse)),
+        Err(error) => Err(anyhow!(
+            "failed to probe MCP endpoint for auth challenge: {error}"
+        )),
+    }
 }
 
 fn discover_protected_resource(
     agent: &ureq::Agent,
     endpoint_url: &Url,
+    challenge: Option<&BearerChallenge>,
 ) -> Result<ProtectedResourceMetadata> {
-    if let Some(metadata_url) = metadata_url_from_challenge(agent, endpoint_url.as_str())? {
-        return get_json(agent, &metadata_url).with_context(|| {
+    if let Some(metadata_url) = challenge.and_then(|c| c.resource_metadata.as_deref()) {
+        return get_json(agent, metadata_url).with_context(|| {
             format!("failed to fetch protected resource metadata from {metadata_url}")
         });
     }
@@ -197,61 +530,52 @@ fn discover_protected_resource(
     ))
 }
 
-fn metadata_url_from_challenge(agent: &ureq::Agent, endpoint: &str) -> Result<Option<String>> {
-    match agent.get(endpoint).call() {
-        Ok(response) if response.status().is_success() => Ok(None),
-        Ok(response) => Ok(response
-            .headers()
-            .get("www-authenticate")
-            .and_then(|header| header.to_str().ok())
-            .and_then(|header| parse_www_authenticate_param(header, "resource_metadata"))),
-        Err(error) => Err(anyhow!(
-            "failed to probe MCP endpoint for auth challenge: {error}"
-        )),
-    }
-}
-
+/// Fetch authorization-server metadata from the well-known candidates in
+/// spec order, accepting only a document whose `issuer` is identical to the
+/// issuer identifier the URL was built from (RFC 8414 §3.3).
 fn discover_authorization_server(
     agent: &ureq::Agent,
-    auth_server_url: &str,
+    issuer: &str,
 ) -> Result<AuthorizationServerMetadata> {
-    let auth_url = Url::parse(auth_server_url)
-        .with_context(|| format!("invalid authorization server URL: {auth_server_url}"))?;
+    let auth_url = Url::parse(issuer)
+        .with_context(|| format!("invalid authorization server URL: {issuer}"))?;
     let mut last_error = None;
+    let mut mismatch = None;
     for candidate in authorization_server_metadata_candidates(&auth_url) {
-        match get_json(agent, &candidate) {
-            Ok(metadata) => return Ok(metadata),
+        match get_json::<AuthorizationServerMetadata>(agent, &candidate) {
+            Ok(metadata) => match validate_issuer(&metadata.issuer, issuer) {
+                Ok(()) => return Ok(metadata),
+                Err(error) => {
+                    mismatch.get_or_insert(error.context(format!("metadata from {candidate}")));
+                }
+            },
             Err(error) => last_error = Some(error),
         }
     }
 
+    // A document that answered with the wrong issuer is the more telling
+    // failure than a later candidate's 404.
+    if let Some(error) = mismatch {
+        return Err(error.context("failed to discover authorization server metadata"));
+    }
     Err(anyhow!(
         "failed to discover authorization server metadata{}",
         last_error
-            .map(|error| format!(": {error}"))
+            .map(|error| format!(": {error:#}"))
             .unwrap_or_default()
     ))
 }
 
-fn register_client(
-    agent: &ureq::Agent,
-    registration_endpoint: &str,
-    redirect_uri: &str,
-    client_name: &str,
-) -> Result<ClientRegistrationResponse> {
-    let request = ClientRegistrationRequest {
-        redirect_uris: vec![redirect_uri.to_owned()],
-        client_name: client_name.to_owned(),
-        grant_types: vec!["authorization_code".to_owned()],
-        response_types: vec!["code".to_owned()],
-        token_endpoint_auth_method: "none".to_owned(),
-    };
-    agent
-        .post(registration_endpoint)
-        .send_json(serde_json::to_value(request)?)
-        .map_err(ureq_error)
-        .and_then(read_json_response)
-        .context("failed to parse dynamic client registration response")
+/// The metadata `issuer` must be byte-for-byte the issuer identifier that
+/// was used to build the well-known URL — no normalization.
+fn validate_issuer(metadata_issuer: &str, expected: &str) -> Result<()> {
+    if metadata_issuer == expected {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "authorization server metadata issuer '{metadata_issuer}' does not match the expected issuer '{expected}'; refusing to use it"
+        ))
+    }
 }
 
 fn authorization_url(
@@ -281,44 +605,12 @@ fn authorization_url(
     Ok(url.to_string())
 }
 
-fn exchange_code(
-    agent: &ureq::Agent,
-    token_endpoint: &str,
-    client_id: &str,
-    redirect_uri: &str,
-    code: &str,
-    code_verifier: &str,
-    resource: &str,
-) -> Result<TokenResponse> {
-    let body = form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("code", code)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("client_id", client_id)
-        .append_pair("code_verifier", code_verifier)
-        .append_pair("resource", resource)
-        .finish();
-
-    agent
-        .post(token_endpoint)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .send(&body)
-        .map_err(ureq_error)
-        .and_then(read_json_response)
-        .context("failed to parse token response")
-}
-
-/// Path component of the loopback redirect URI `login()` registers
-/// (`http://127.0.0.1:{port}/callback`).
-const CALLBACK_PATH: &str = "/callback";
-
 /// How long an accepted loopback connection may take to send its request line.
 const CALLBACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn wait_for_callback(
     listener: TcpListener,
-    expected_state: &str,
-    expected_issuer: &str,
+    expected: &CallbackExpectation,
     timeout: Duration,
 ) -> Result<CallbackData> {
     listener
@@ -361,7 +653,7 @@ fn wait_for_callback(
                 // a stray probe on the ephemeral loopback port (browser
                 // preflight, local port scanner) must not abort an
                 // in-flight login; keep listening for the real callback.
-                if path != CALLBACK_PATH {
+                if path != expected.path {
                     write_response_status(&mut stream, "404 Not Found", "")?;
                     continue;
                 }
@@ -371,7 +663,7 @@ fn wait_for_callback(
                 let params: std::collections::HashMap<_, _> =
                     callback_url.query_pairs().into_owned().collect();
 
-                match validate_callback_params(&params, expected_state, expected_issuer) {
+                match validate_callback_params(&params, expected) {
                     Ok(code) => {
                         write_callback_response(&mut stream, true)?;
                         return Ok(CallbackData { code });
@@ -397,18 +689,31 @@ fn wait_for_callback(
 /// authorization code on success. Pure (no I/O) so it can be tested
 /// without a real socket.
 ///
-/// - `state` must be present and match exactly (CSRF protection).
-/// - `iss`, when present, must match the discovered issuer — MCP
-///   2026-07-28 authorization hardening (RFC 9207 / SEP-2468): "MCP
-///   clients MUST validate a present iss against the recorded issuer
-///   before redeeming the authorization code." Absent `iss` is accepted,
-///   since the parameter is a SHOULD for authorization servers, not a
-///   MUST.
+/// RFC 9207 §2.4 as profiled by MCP 2026-07-28 (SEP-2468), applied
+/// *before* anything else — including error responses, whose `error` /
+/// `error_description` must not be acted on or displayed on mismatch:
+///
+/// | `authorization_response_iss_parameter_supported` | `iss` | action |
+/// |---|---|---|
+/// | true | present | exact string compare with the recorded issuer |
+/// | true | absent | reject |
+/// | false/absent | present | exact string compare |
+/// | false/absent | absent | proceed |
+///
+/// Then `state` must be present and match exactly (CSRF protection).
 fn validate_callback_params(
     params: &std::collections::HashMap<String, String>,
-    expected_state: &str,
-    expected_issuer: &str,
+    expected: &CallbackExpectation,
 ) -> Result<String> {
+    validate_iss(params.get("iss").map(String::as_str), expected)?;
+
+    let state = params
+        .get("state")
+        .ok_or_else(|| anyhow!("OAuth callback missing state"))?;
+    if *state != expected.state {
+        return Err(anyhow!("OAuth callback state did not match"));
+    }
+
     if let Some(error) = params.get("error") {
         let description = params
             .get("error_description")
@@ -419,26 +724,29 @@ fn validate_callback_params(
         ));
     }
 
-    let state = params
-        .get("state")
-        .ok_or_else(|| anyhow!("OAuth callback missing state"))?;
-    if state != expected_state {
-        return Err(anyhow!("OAuth callback state did not match"));
-    }
-
-    if let Some(iss) = params.get("iss")
-        && iss != expected_issuer
-    {
-        return Err(anyhow!(
-            "OAuth callback iss '{iss}' did not match the discovered issuer '{expected_issuer}'"
-        ));
-    }
-
     params
         .get("code")
         .filter(|code| !code.is_empty())
         .map(ToOwned::to_owned)
         .ok_or_else(|| anyhow!("OAuth callback missing code"))
+}
+
+/// The RFC 9207 `iss` rule table above. Simple string comparison: no case
+/// folding, default-port elision, trailing-slash or percent-encoding
+/// normalization.
+fn validate_iss(iss: Option<&str>, expected: &CallbackExpectation) -> Result<()> {
+    match iss {
+        Some(iss) if iss == expected.issuer => Ok(()),
+        Some(iss) => Err(anyhow!(
+            "OAuth callback iss '{iss}' did not match the discovered issuer '{}'; the response was discarded",
+            expected.issuer
+        )),
+        None if expected.iss_required => Err(anyhow!(
+            "OAuth callback is missing the iss parameter, which authorization server '{}' advertises (authorization_response_iss_parameter_supported); the response was discarded",
+            expected.issuer
+        )),
+        None => Ok(()),
+    }
 }
 
 fn read_request_path(stream: &mut std::net::TcpStream) -> Result<String> {
@@ -534,17 +842,37 @@ fn ureq_error(error: ureq::Error) -> anyhow::Error {
     anyhow!("{error}")
 }
 
+/// Scopes for the authorization request (MCP "Scope Selection Strategy").
+///
+/// Base set: the `scope` of the 401 `WWW-Authenticate` challenge, else the
+/// Protected Resource Metadata `scopes_supported`, else nothing (omit
+/// `scope`). The authorization server's own `scopes_supported` is *not* a
+/// fallback. On top of that: the previous token's scopes (re-authorization
+/// keeps what was granted) and any extra scopes (`--scope`, or a runtime
+/// `insufficient_scope` challenge). `offline_access` is added — so a
+/// refresh token can be issued — only when the AS lists it in
+/// `scopes_supported` and some other scope is being requested.
 fn select_scopes(
-    protected: &ProtectedResourceMetadata,
-    metadata: &AuthorizationServerMetadata,
+    challenge_scope: Option<&str>,
+    prm_scopes_supported: &[String],
+    as_scopes_supported: &[String],
+    previous: Option<&str>,
+    extra: Option<&str>,
 ) -> Option<String> {
-    if !protected.scopes_supported.is_empty() {
-        return Some(protected.scopes_supported.join(" "));
+    let prm_default = (!prm_scopes_supported.is_empty()).then(|| prm_scopes_supported.join(" "));
+    let base = challenge_scope
+        .filter(|scope| !scope.trim().is_empty())
+        .map(ToOwned::to_owned)
+        .or(prm_default);
+    let selected = union_scopes([base.as_deref(), previous, extra])?;
+    if as_scopes_supported.iter().any(|s| s == "offline_access")
+        && !split_scopes(&selected)
+            .iter()
+            .any(|s| s == "offline_access")
+    {
+        return Some(format!("{selected} offline_access"));
     }
-    if !metadata.scopes_supported.is_empty() {
-        return Some(metadata.scopes_supported.join(" "));
-    }
-    None
+    Some(selected)
 }
 
 fn protected_resource_metadata_candidates(endpoint_url: &Url) -> Vec<String> {
@@ -592,19 +920,6 @@ fn url_origin(url: &Url) -> String {
         Some(port) => format!("{}://{}:{}", url.scheme(), host, port),
         None => format!("{}://{}", url.scheme(), host),
     }
-}
-
-fn parse_www_authenticate_param(header: &str, key: &str) -> Option<String> {
-    for part in header.split(',') {
-        let trimmed = part.trim();
-        let (_, value) = trimmed.split_once('=')?;
-        let name = trimmed.split_once('=')?.0.trim();
-        let name = name.strip_prefix("Bearer ").unwrap_or(name).trim();
-        if name.eq_ignore_ascii_case(key) {
-            return Some(value.trim().trim_matches('"').to_owned());
-        }
-    }
-    None
 }
 
 fn pkce_verifier() -> String {
@@ -657,7 +972,7 @@ fn default_browser_command() -> Result<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn pkce_challenge_matches_rfc7636_vector() {
@@ -681,11 +996,96 @@ mod tests {
     }
 
     #[test]
-    fn parses_resource_metadata_from_bearer_challenge() {
-        let header = r#"Bearer resource_metadata="https://logdeck.example/.well-known/oauth-protected-resource", scope="mcp:read""#;
+    fn authorization_server_discovery_order_for_issuer_with_path() {
+        let issuer = Url::parse("https://auth.example.com/tenant1").unwrap();
         assert_eq!(
-            parse_www_authenticate_param(header, "resource_metadata").as_deref(),
-            Some("https://logdeck.example/.well-known/oauth-protected-resource")
+            authorization_server_metadata_candidates(&issuer),
+            vec![
+                "https://auth.example.com/.well-known/oauth-authorization-server/tenant1",
+                "https://auth.example.com/.well-known/openid-configuration/tenant1",
+                "https://auth.example.com/tenant1/.well-known/openid-configuration",
+            ]
+        );
+    }
+
+    #[test]
+    fn authorization_server_discovery_order_for_issuer_without_path() {
+        let issuer = Url::parse("https://auth.example.com").unwrap();
+        assert_eq!(
+            authorization_server_metadata_candidates(&issuer),
+            vec![
+                "https://auth.example.com/.well-known/oauth-authorization-server",
+                "https://auth.example.com/.well-known/openid-configuration",
+            ]
+        );
+    }
+
+    #[test]
+    fn metadata_issuer_must_match_exactly() {
+        assert!(validate_issuer("https://as.example", "https://as.example").is_ok());
+        // No normalization: trailing slash, case, default port all differ.
+        for other in [
+            "https://as.example/",
+            "https://AS.example",
+            "https://as.example:443",
+            "https://attacker.example",
+        ] {
+            assert!(
+                validate_issuer(other, "https://as.example").is_err(),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn scope_selection_prefers_challenge_then_prm_and_never_as_metadata() {
+        let prm = vec!["mcp:read".to_owned(), "mcp:write".to_owned()];
+        let as_scopes = vec!["openid".to_owned(), "mcp:admin".to_owned()];
+        // Challenge scope wins over PRM scopes_supported.
+        assert_eq!(
+            select_scopes(Some("files:read"), &prm, &as_scopes, None, None).as_deref(),
+            Some("files:read")
+        );
+        // No challenge scope → PRM scopes_supported.
+        assert_eq!(
+            select_scopes(None, &prm, &as_scopes, None, None).as_deref(),
+            Some("mcp:read mcp:write")
+        );
+        // Neither → omit scope (AS scopes_supported is not a fallback).
+        assert_eq!(select_scopes(None, &[], &as_scopes, None, None), None);
+    }
+
+    #[test]
+    fn scope_selection_unions_previous_and_extra_scopes() {
+        assert_eq!(
+            select_scopes(
+                Some("files:read"),
+                &[],
+                &[],
+                Some("files:read mcp"),
+                Some("files:write")
+            )
+            .as_deref(),
+            Some("files:read mcp files:write")
+        );
+    }
+
+    #[test]
+    fn offline_access_only_when_the_as_supports_it() {
+        let with_offline = vec!["mcp".to_owned(), "offline_access".to_owned()];
+        assert_eq!(
+            select_scopes(Some("mcp"), &[], &with_offline, None, None).as_deref(),
+            Some("mcp offline_access")
+        );
+        assert_eq!(
+            select_scopes(Some("mcp"), &[], &["mcp".to_owned()], None, None).as_deref(),
+            Some("mcp")
+        );
+        // Never the only requested scope, and never duplicated.
+        assert_eq!(select_scopes(None, &[], &with_offline, None, None), None);
+        assert_eq!(
+            select_scopes(Some("offline_access mcp"), &[], &with_offline, None, None).as_deref(),
+            Some("offline_access mcp")
         );
     }
 
@@ -696,30 +1096,44 @@ mod tests {
             .collect()
     }
 
+    fn expect(iss_required: bool) -> CallbackExpectation {
+        CallbackExpectation {
+            path: "/callback".to_owned(),
+            state: "s1".to_owned(),
+            issuer: "https://issuer.example".to_owned(),
+            iss_required,
+        }
+    }
+
+    fn expect_state(state: &str) -> CallbackExpectation {
+        CallbackExpectation {
+            state: state.to_owned(),
+            ..expect(false)
+        }
+    }
+
     #[test]
     fn callback_validation_accepts_matching_state_with_no_iss() {
-        let code = validate_callback_params(
-            &params(&[("state", "s1"), ("code", "abc")]),
-            "s1",
-            "https://issuer.example",
-        )
-        .expect("callback should validate");
+        let code =
+            validate_callback_params(&params(&[("state", "s1"), ("code", "abc")]), &expect(false))
+                .expect("callback should validate");
         assert_eq!(code, "abc");
     }
 
     #[test]
     fn callback_validation_accepts_matching_iss() {
-        let code = validate_callback_params(
-            &params(&[
-                ("state", "s1"),
-                ("code", "abc"),
-                ("iss", "https://issuer.example"),
-            ]),
-            "s1",
-            "https://issuer.example",
-        )
-        .expect("callback should validate");
-        assert_eq!(code, "abc");
+        for required in [false, true] {
+            let code = validate_callback_params(
+                &params(&[
+                    ("state", "s1"),
+                    ("code", "abc"),
+                    ("iss", "https://issuer.example"),
+                ]),
+                &expect(required),
+            )
+            .expect("callback should validate");
+            assert_eq!(code, "abc");
+        }
     }
 
     #[test]
@@ -727,25 +1141,76 @@ mod tests {
         // RFC 9207 / SEP-2468: a present `iss` MUST match the discovered
         // issuer before the code is redeemed — this is what stops an
         // authorization-server mix-up (confused deputy) attack.
+        for required in [false, true] {
+            let error = validate_callback_params(
+                &params(&[
+                    ("state", "s1"),
+                    ("code", "abc"),
+                    ("iss", "https://attacker.example"),
+                ]),
+                &expect(required),
+            )
+            .expect_err("mismatched iss must be rejected");
+            assert!(error.to_string().contains("iss"), "{error}");
+        }
+        // Simple string comparison: a trailing slash is a mismatch.
+        assert!(
+            validate_callback_params(
+                &params(&[
+                    ("state", "s1"),
+                    ("code", "abc"),
+                    ("iss", "https://issuer.example/"),
+                ]),
+                &expect(false),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn callback_validation_rejects_absent_iss_when_the_as_advertises_it() {
+        let error =
+            validate_callback_params(&params(&[("state", "s1"), ("code", "abc")]), &expect(true))
+                .expect_err("absent iss must be rejected when advertised");
+        assert!(
+            error
+                .to_string()
+                .contains("authorization_response_iss_parameter_supported"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn callback_iss_checks_apply_to_error_responses_before_the_error_is_shown() {
+        // Mismatched iss on an error response: the error must not be surfaced.
         let error = validate_callback_params(
             &params(&[
+                ("error", "access_denied"),
+                ("error_description", "attacker text"),
                 ("state", "s1"),
-                ("code", "abc"),
                 ("iss", "https://attacker.example"),
             ]),
-            "s1",
-            "https://issuer.example",
+            &expect(false),
         )
-        .expect_err("mismatched iss must be rejected");
-        assert!(error.to_string().contains("iss"), "{error}");
+        .unwrap_err()
+        .to_string();
+        assert!(!error.contains("attacker text"), "{error}");
+        assert!(!error.contains("access_denied"), "{error}");
+        // Missing iss on an error response when advertised: rejected too.
+        let error = validate_callback_params(
+            &params(&[("error", "access_denied"), ("state", "s1")]),
+            &expect(true),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!error.contains("access_denied"), "{error}");
     }
 
     #[test]
     fn callback_validation_rejects_mismatched_state() {
         let error = validate_callback_params(
             &params(&[("state", "wrong"), ("code", "abc")]),
-            "s1",
-            "https://issuer.example",
+            &expect(false),
         )
         .expect_err("mismatched state must be rejected");
         assert!(error.to_string().contains("state"), "{error}");
@@ -754,9 +1219,12 @@ mod tests {
     #[test]
     fn callback_validation_surfaces_authorization_server_errors() {
         let error = validate_callback_params(
-            &params(&[("error", "access_denied"), ("state", "s1")]),
-            "s1",
-            "https://issuer.example",
+            &params(&[
+                ("error", "access_denied"),
+                ("state", "s1"),
+                ("iss", "https://issuer.example"),
+            ]),
+            &expect(true),
         )
         .expect_err("an error callback must be rejected");
         assert!(error.to_string().contains("access_denied"), "{error}");
@@ -775,8 +1243,7 @@ mod tests {
         let handle = thread::spawn(move || {
             wait_for_callback(
                 listener,
-                "expected-state",
-                "https://issuer.example",
+                &expect_state("expected-state"),
                 Duration::from_secs(10),
             )
         });
@@ -805,8 +1272,7 @@ mod tests {
         let handle = thread::spawn(move || {
             wait_for_callback(
                 listener,
-                "expected-state",
-                "https://issuer.example",
+                &expect_state("expected-state"),
                 Duration::from_secs(10),
             )
         });
@@ -833,8 +1299,7 @@ mod tests {
         let handle = thread::spawn(move || {
             wait_for_callback(
                 listener,
-                "expected-state",
-                "https://issuer.example",
+                &expect_state("expected-state"),
                 Duration::from_secs(5),
             )
         });
@@ -866,31 +1331,89 @@ mod tests {
         assert_eq!(result.code, "real-code");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn login_completes_against_logdeck_shaped_oauth_server() {
-        use std::os::unix::fs::PermissionsExt;
+    // -----------------------------------------------------------------
+    // In-process fake MCP server + authorization server
+    // -----------------------------------------------------------------
 
+    /// Knobs for the fake authorization server. JSON fragments may use
+    /// `{base}` for the server's own origin.
+    #[derive(Clone)]
+    struct FakeAs {
+        /// Extra AS metadata members (a JSON fragment starting with `,`).
+        metadata_extra: &'static str,
+        /// Override the metadata `issuer` (for the mix-up test).
+        metadata_issuer: Option<&'static str>,
+        registration: bool,
+        /// Body served at `/client.json` (CIMD), if any.
+        client_document: Option<&'static str>,
+        /// Add `iss` to the authorization response.
+        callback_iss: bool,
+        token_body: &'static str,
+    }
+
+    impl Default for FakeAs {
+        fn default() -> Self {
+            Self {
+                metadata_extra: "",
+                metadata_issuer: None,
+                registration: true,
+                client_document: None,
+                callback_iss: false,
+                token_body: r#"{"access_token":"logdeck-token","token_type":"Bearer","expires_in":86400}"#,
+            }
+        }
+    }
+
+    /// Everything the fake server saw, as raw HTTP requests.
+    type Requests = Arc<Mutex<Vec<String>>>;
+
+    fn requests_to(requests: &Requests, path: &str) -> Vec<String> {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| {
+                request
+                    .split_whitespace()
+                    .nth(1)
+                    .is_some_and(|p| p.split('?').next() == Some(path))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn body_of(request: &str) -> &str {
+        request.split("\r\n\r\n").nth(1).unwrap_or("")
+    }
+
+    /// Start the fake server on a detached thread; returns its base URL.
+    fn start_fake_as(fake: FakeAs) -> (String, Requests) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let (token_body_tx, token_body_rx) = mpsc::channel();
-        let server_base = base_url.clone();
-        let server = thread::spawn(move || {
-            for _ in 0..8 {
-                let (mut stream, _) = listener.accept().unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests: Requests = Arc::default();
+        let seen = Arc::clone(&requests);
+        let server_base = base.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
                 let request = read_test_request(&mut stream);
+                seen.lock().unwrap().push(request.clone());
                 let first_line = request.lines().next().unwrap_or_default();
-                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
-
-                match path.split('?').next().unwrap_or(path) {
+                let path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_owned();
+                let b = &server_base;
+                let json = [("content-type", "application/json")];
+                match path.split('?').next().unwrap_or(&path) {
                     "/mcp" => write_response(
                         &mut stream,
                         "401 Unauthorized",
                         &[(
                             "www-authenticate",
                             &format!(
-                                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\", scope=\"mcp:read\"",
-                                server_base
+                                "Bearer resource_metadata=\"{b}/.well-known/oauth-protected-resource\", scope=\"mcp:read\""
                             ),
                         )],
                         "",
@@ -898,64 +1421,76 @@ mod tests {
                     "/.well-known/oauth-protected-resource" => write_response(
                         &mut stream,
                         "200 OK",
-                        &[("content-type", "application/json")],
+                        &json,
                         &format!(
-                            r#"{{"resource":"{}/mcp","authorization_servers":["{}"],"scopes_supported":["mcp:read"]}}"#,
-                            server_base, server_base
+                            r#"{{"resource":"{b}/mcp","authorization_servers":["{b}"],"scopes_supported":["mcp:read"]}}"#
                         ),
                     ),
-                    "/.well-known/oauth-authorization-server" => write_response(
-                        &mut stream,
-                        "200 OK",
-                        &[("content-type", "application/json")],
-                        &format!(
-                            r#"{{"issuer":"{}","authorization_endpoint":"{}/oauth/authorize","token_endpoint":"{}/oauth/token","registration_endpoint":"{}/oauth/register","response_types_supported":["code"],"grant_types_supported":["authorization_code"],"token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],"scopes_supported":["mcp:read"]}}"#,
-                            server_base, server_base, server_base, server_base
-                        ),
-                    ),
-                    "/oauth/register" => write_response(
-                        &mut stream,
-                        "201 Created",
-                        &[("content-type", "application/json")],
-                        r#"{"client_id":"test-client","redirect_uris":["http://127.0.0.1/callback"]}"#,
-                    ),
-                    "/oauth/authorize" => {
-                        let url = Url::parse(&format!("{}{}", server_base, path)).unwrap();
-                        let params: std::collections::HashMap<_, _> =
-                            url.query_pairs().into_owned().collect();
-                        assert_eq!(
-                            params.get("client_id").map(String::as_str),
-                            Some("test-client")
-                        );
-                        assert_eq!(
-                            params.get("resource").map(String::as_str),
-                            Some(format!("{}/mcp", server_base).as_str())
-                        );
-                        assert_eq!(
-                            params.get("code_challenge_method").map(String::as_str),
-                            Some("S256")
-                        );
-                        let redirect_uri = params.get("redirect_uri").unwrap();
-                        let state = params.get("state").unwrap();
-                        let location = format!("{redirect_uri}?code=test-code&state={state}");
-                        write_response(&mut stream, "302 Found", &[("location", &location)], "");
-                    }
-                    "/oauth/token" => {
-                        token_body_tx
-                            .send(request.split("\r\n\r\n").nth(1).unwrap_or("").to_owned())
-                            .unwrap();
+                    "/.well-known/oauth-authorization-server" => {
+                        let issuer = fake
+                            .metadata_issuer
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| b.clone());
+                        let registration = if fake.registration {
+                            format!(r#","registration_endpoint":"{b}/oauth/register""#)
+                        } else {
+                            String::new()
+                        };
                         write_response(
                             &mut stream,
                             "200 OK",
-                            &[("content-type", "application/json")],
-                            r#"{"access_token":"logdeck-token","token_type":"Bearer","expires_in":86400}"#,
-                        );
-                        break;
+                            &json,
+                            &format!(
+                                r#"{{"issuer":"{issuer}","authorization_endpoint":"{b}/oauth/authorize","token_endpoint":"{b}/oauth/token"{registration},"response_types_supported":["code"],"code_challenge_methods_supported":["S256"],"scopes_supported":["mcp:read","offline_access"]{}}}"#,
+                                fake.metadata_extra.replace("{base}", b)
+                            ),
+                        )
                     }
+                    "/client.json" => match fake.client_document {
+                        Some(doc) => {
+                            write_response(&mut stream, "200 OK", &json, &doc.replace("{base}", b))
+                        }
+                        None => write_response(&mut stream, "404 Not Found", &[], ""),
+                    },
+                    "/oauth/register" => write_response(
+                        &mut stream,
+                        "201 Created",
+                        &json,
+                        r#"{"client_id":"test-client","redirect_uris":[]}"#,
+                    ),
+                    "/oauth/authorize" => {
+                        let url = Url::parse(&format!("{b}{path}")).unwrap();
+                        let params: std::collections::HashMap<_, _> =
+                            url.query_pairs().into_owned().collect();
+                        let redirect_uri = params.get("redirect_uri").unwrap();
+                        let state = params.get("state").unwrap();
+                        let mut location = format!("{redirect_uri}?code=test-code&state={state}");
+                        if fake.callback_iss {
+                            location.push_str(&format!(
+                                "&iss={}",
+                                url::form_urlencoded::byte_serialize(b.as_bytes())
+                                    .collect::<String>()
+                            ));
+                        }
+                        write_response(&mut stream, "302 Found", &[("location", &location)], "");
+                    }
+                    "/oauth/token" => write_response(&mut stream, "200 OK", &json, fake.token_body),
                     _ => write_response(&mut stream, "404 Not Found", &[], ""),
                 }
             }
         });
+        (base, requests)
+    }
+
+    /// Run `login()` against `base`, playing the browser: the configured
+    /// "browser" script records the authorization URL, which the test then
+    /// follows (authorize → 302 → loopback callback).
+    #[cfg(unix)]
+    fn run_login(
+        base: &str,
+        configure: impl FnOnce(&mut OAuthLoginOptions),
+    ) -> Result<OAuthLoginResult> {
+        use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::TempDir::new().unwrap();
         let opened_url_path = dir.path().join("opened-url");
@@ -970,41 +1505,284 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&browser_script, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-        let login_base = base_url.clone();
-        let browser_command = browser_script.to_string_lossy().to_string();
-        let login_thread = thread::spawn(move || {
-            login(OAuthLoginOptions {
-                endpoint: format!("{login_base}/mcp"),
-                browser_open_command: Some(browser_command),
-                timeout: Duration::from_secs(5),
-                client_name: "mcp2cli test".to_owned(),
-            })
-        });
+        let mut options = OAuthLoginOptions::new(
+            format!("{base}/mcp"),
+            "mcp2cli test".to_owned(),
+            Duration::from_secs(5),
+        );
+        options.browser_open_command = Some(browser_script.to_string_lossy().to_string());
+        configure(&mut options);
+        let login_thread = thread::spawn(move || login(options));
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        let opened_url = loop {
-            if let Ok(value) = std::fs::read_to_string(&opened_url_path) {
-                if !value.is_empty() {
-                    break value;
-                }
+        loop {
+            if let Ok(value) = std::fs::read_to_string(&opened_url_path)
+                && !value.is_empty()
+            {
+                let _ = ureq::get(value.trim()).call();
+                break;
             }
-            assert!(
-                Instant::now() < deadline,
-                "browser command did not receive URL"
-            );
+            if login_thread.is_finished() || Instant::now() >= deadline {
+                break;
+            }
             thread::sleep(Duration::from_millis(25));
-        };
-        ureq::get(opened_url.trim()).call().unwrap();
-
-        let result = login_thread.join().unwrap().unwrap();
-        assert_eq!(result.access_token, "logdeck-token");
-        assert_eq!(result.issuer, base_url);
-        assert_eq!(result.expires_in, Some(86400));
-        assert!(token_body_rx.recv().unwrap().contains("resource="));
-        server.join().unwrap();
+        }
+        login_thread.join().unwrap()
     }
 
     #[cfg(unix)]
+    fn authorize_params(requests: &Requests) -> std::collections::HashMap<String, String> {
+        let request = requests_to(requests, "/oauth/authorize")
+            .pop()
+            .expect("authorize request");
+        let path = request.split_whitespace().nth(1).unwrap().to_owned();
+        Url::parse(&format!("http://x{path}"))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_completes_against_logdeck_shaped_oauth_server() {
+        let (base, requests) = start_fake_as(FakeAs {
+            token_body: r#"{"access_token":"logdeck-token","token_type":"Bearer","expires_in":86400,"refresh_token":"rt-1"}"#,
+            ..FakeAs::default()
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = TokenStore::new(dir.path().join("tokens.json"));
+        let login_store = store.clone();
+        let result = run_login(&base, |options| {
+            options.registration_store = Some((login_store, "work".to_owned()));
+        })
+        .unwrap();
+
+        assert_eq!(result.access_token, "logdeck-token");
+        assert_eq!(result.issuer, base);
+        assert_eq!(result.expires_in, Some(86400));
+        assert_eq!(result.client_registration, "dynamic_client_registration");
+
+        // DCR body: native application, refresh_token grant (SEP-837/2207).
+        let register = requests_to(&requests, "/oauth/register");
+        assert_eq!(register.len(), 1);
+        let body: serde_json::Value = serde_json::from_str(body_of(&register[0])).unwrap();
+        assert_eq!(body["application_type"], "native");
+        assert_eq!(
+            body["grant_types"],
+            serde_json::json!(["authorization_code", "refresh_token"])
+        );
+
+        // Authorization request: S256, resource, challenge scope + offline_access.
+        let params = authorize_params(&requests);
+        assert_eq!(
+            params.get("client_id").map(String::as_str),
+            Some("test-client")
+        );
+        assert_eq!(
+            params.get("code_challenge_method").map(String::as_str),
+            Some("S256")
+        );
+        assert_eq!(
+            params.get("resource").map(String::as_str),
+            Some(format!("{base}/mcp").as_str())
+        );
+        assert_eq!(
+            params.get("scope").map(String::as_str),
+            Some("mcp:read offline_access")
+        );
+
+        // Token request carries resource; token record has refresh material.
+        let token_request = requests_to(&requests, "/oauth/token").pop().unwrap();
+        assert!(body_of(&token_request).contains("resource="));
+        assert!(body_of(&token_request).contains("client_id=test-client"));
+        let token = &result.token;
+        assert_eq!(token.refresh_token.as_deref(), Some("rt-1"));
+        assert!(token.expires_at.is_some());
+        assert_eq!(token.issuer.as_deref(), Some(base.as_str()));
+        assert_eq!(token.client_id.as_deref(), Some("test-client"));
+        assert_eq!(token.token_endpoint, Some(format!("{base}/oauth/token")));
+        assert_eq!(token.resource, Some(format!("{base}/mcp")));
+        assert_eq!(token.scope.as_deref(), Some("mcp:read offline_access"));
+
+        // The registration is persisted under the issuer and reused.
+        let stored = store.registration_blocking("work", &base).unwrap().unwrap();
+        assert_eq!(stored.client_id, "test-client");
+        let login_store = store.clone();
+        run_login(&base, |options| {
+            options.registration_store = Some((login_store, "work".to_owned()));
+        })
+        .unwrap();
+        assert_eq!(
+            requests_to(&requests, "/oauth/register").len(),
+            1,
+            "second login must reuse the stored DCR registration"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dcr_registration_from_another_issuer_is_never_reused() {
+        let (base, requests) = start_fake_as(FakeAs::default());
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = TokenStore::new(dir.path().join("tokens.json"));
+        store
+            .set_registration_blocking(
+                "work",
+                "https://old-as.example",
+                Some(StoredClientRegistration {
+                    client_id: "old-client".to_owned(),
+                    registered_at: Timestamp::now(),
+                    ..StoredClientRegistration::default()
+                }),
+            )
+            .unwrap();
+        let login_store = store.clone();
+        run_login(&base, |options| {
+            options.registration_store = Some((login_store, "work".to_owned()));
+        })
+        .unwrap();
+        assert_eq!(requests_to(&requests, "/oauth/register").len(), 1);
+        assert_eq!(
+            authorize_params(&requests)
+                .get("client_id")
+                .map(String::as_str),
+            Some("test-client")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_registered_client_skips_registration_and_authenticates_with_its_secret() {
+        let (base, requests) = start_fake_as(FakeAs {
+            metadata_extra: r#","token_endpoint_auth_methods_supported":["client_secret_post"],"client_id_metadata_document_supported":true"#,
+            ..FakeAs::default()
+        });
+        let issuer = base.clone();
+        let result = run_login(&base, move |options| {
+            options.auth.client_metadata_url = Some("https://cli.example/client.json".to_owned());
+            options.auth.clients.insert(
+                issuer,
+                crate::config::OAuthClientConfig {
+                    client_id: "pre-client".to_owned(),
+                    client_secret: Some("pre-secret".to_owned()),
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+        assert_eq!(result.client_registration, "pre_registered");
+        assert!(requests_to(&requests, "/oauth/register").is_empty());
+        assert_eq!(
+            authorize_params(&requests)
+                .get("client_id")
+                .map(String::as_str),
+            Some("pre-client")
+        );
+        let token_request = requests_to(&requests, "/oauth/token").pop().unwrap();
+        assert!(body_of(&token_request).contains("client_secret=pre-secret"));
+        assert_eq!(
+            result.token.token_endpoint_auth_method.as_deref(),
+            Some("client_secret_post")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn client_id_metadata_document_is_used_when_the_as_supports_it() {
+        let (base, requests) = start_fake_as(FakeAs {
+            metadata_extra: r#","client_id_metadata_document_supported":true"#,
+            client_document: Some(
+                r#"{"client_id":"{base}/client.json","client_name":"mcp2cli","redirect_uris":["http://127.0.0.1/oauth/cb"]}"#,
+            ),
+            ..FakeAs::default()
+        });
+        let document_url = format!("{base}/client.json");
+        let url = document_url.clone();
+        let result = run_login(&base, move |options| {
+            options.auth.client_metadata_url = Some(url);
+        })
+        .unwrap();
+        assert_eq!(result.client_registration, "client_id_metadata_document");
+        assert!(requests_to(&requests, "/oauth/register").is_empty());
+        let params = authorize_params(&requests);
+        assert_eq!(params.get("client_id"), Some(&document_url));
+        // The document's port-less loopback redirect, on the bound port.
+        let redirect = params.get("redirect_uri").unwrap();
+        assert!(
+            redirect.starts_with("http://127.0.0.1:") && redirect.ends_with("/oauth/cb"),
+            "{redirect}"
+        );
+        assert_eq!(result.token.client_id, Some(document_url));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_rejects_metadata_whose_issuer_does_not_match() {
+        let (base, requests) = start_fake_as(FakeAs {
+            metadata_issuer: Some("https://honest.example"),
+            ..FakeAs::default()
+        });
+        let error = run_login(&base, |_| {}).unwrap_err();
+        assert!(format!("{error:#}").contains("does not match"), "{error:#}");
+        assert!(requests_to(&requests, "/oauth/authorize").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_enforces_advertised_iss_parameter() {
+        // AS advertises iss support but omits it → rejected, code never redeemed.
+        let (base, requests) = start_fake_as(FakeAs {
+            metadata_extra: r#","authorization_response_iss_parameter_supported":true"#,
+            ..FakeAs::default()
+        });
+        let error = run_login(&base, |_| {}).unwrap_err();
+        assert!(error.to_string().contains("iss"), "{error}");
+        assert!(requests_to(&requests, "/oauth/token").is_empty());
+
+        // With iss present it completes.
+        let (base, _) = start_fake_as(FakeAs {
+            metadata_extra: r#","authorization_response_iss_parameter_supported":true"#,
+            callback_iss: true,
+            ..FakeAs::default()
+        });
+        run_login(&base, |_| {}).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_without_any_registration_option_explains_configuration() {
+        let (base, _) = start_fake_as(FakeAs {
+            registration: false,
+            ..FakeAs::default()
+        });
+        let error = run_login(&base, |_| {}).unwrap_err().to_string();
+        assert!(
+            error.contains("auth:") && error.contains("clients:"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn step_up_login_requests_the_union_of_previous_and_challenged_scopes() {
+        let (base, requests) = start_fake_as(FakeAs::default());
+        let issuer = base.clone();
+        run_login(&base, move |options| {
+            options.extra_scopes = Some("files:write".to_owned());
+            options.previous = Some(StoredToken {
+                issuer: Some(issuer),
+                scope: Some("mcp:read files:read".to_owned()),
+                ..StoredToken::default()
+            });
+        })
+        .unwrap();
+        assert_eq!(
+            authorize_params(&requests).get("scope").map(String::as_str),
+            Some("mcp:read files:read files:write offline_access")
+        );
+    }
+
     fn write_response(
         stream: &mut std::net::TcpStream,
         status: &str,
@@ -1023,10 +1801,9 @@ mod tests {
         }
         response.push_str("\r\n");
         response.push_str(body);
-        stream.write_all(response.as_bytes()).unwrap();
+        let _ = stream.write_all(response.as_bytes());
     }
 
-    #[cfg(unix)]
     fn read_test_request(stream: &mut std::net::TcpStream) -> String {
         stream
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -1046,7 +1823,6 @@ mod tests {
         String::from_utf8_lossy(&request).to_string()
     }
 
-    #[cfg(unix)]
     fn has_complete_http_request(request: &[u8]) -> bool {
         let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
             return false;

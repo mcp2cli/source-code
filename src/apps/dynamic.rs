@@ -167,7 +167,17 @@ pub fn build_dynamic_cli(
                 .about("Authentication management")
                 .subcommand_required(true)
                 .arg_required_else_help(true)
-                .subcommand(clap::Command::new("login").about("Authenticate with the server"))
+                .subcommand(
+                    clap::Command::new("login")
+                        .about("Authenticate with the server")
+                        .arg(
+                            clap::Arg::new("scope")
+                                .long("scope")
+                                .value_name("SCOPE")
+                                .action(clap::ArgAction::Append)
+                                .help("Extra OAuth scope(s) to request (step-up)"),
+                        ),
+                )
                 .subcommand(clap::Command::new("logout").about("Clear stored credentials"))
                 .subcommand(clap::Command::new("status").about("Show current auth state")),
         )

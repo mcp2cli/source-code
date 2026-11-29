@@ -258,11 +258,20 @@ struct AuthArgs {
 #[derive(Debug, Subcommand)]
 enum AuthCommand {
     /// Authenticate with the server
-    Login,
+    Login(AuthLoginArgs),
     /// Clear stored credentials
     Logout,
     /// Show current authentication state
     Status,
+}
+
+#[derive(Debug, Args)]
+struct AuthLoginArgs {
+    /// Extra OAuth scope(s) to request, on top of the server's default and
+    /// any previously granted scopes (space- or comma-separated; repeatable).
+    /// Use it to answer an `insufficient_scope` step-up challenge.
+    #[arg(long = "scope", value_name = "SCOPE")]
+    scope: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +384,9 @@ enum BridgeDomainCommand {
         name: String,
         arguments: Value,
     },
-    AuthLogin,
+    AuthLogin {
+        scopes: Option<String>,
+    },
     AuthLogout,
     AuthStatus,
     JobsList,
@@ -710,7 +721,7 @@ async fn execute_domain_command(
         BridgeDomainCommand::Prompt { name, arguments } => {
             execute_prompt(&context, name, arguments).await?
         }
-        BridgeDomainCommand::AuthLogin => auth_login(&context).await?,
+        BridgeDomainCommand::AuthLogin { scopes } => auth_login(&context, scopes).await?,
         BridgeDomainCommand::AuthLogout => auth_logout(&context).await?,
         BridgeDomainCommand::AuthStatus => auth_status(&context).await?,
         BridgeDomainCommand::JobsList => execute_jobs_list(&context).await?,
@@ -1089,8 +1100,12 @@ fn map_command(command: &BridgeCommand) -> Result<BridgeDomainCommand> {
                 )?,
             }),
         },
-        BridgeCommand::Auth(args) => Ok(match args.command {
-            AuthCommand::Login => BridgeDomainCommand::AuthLogin,
+        BridgeCommand::Auth(args) => Ok(match &args.command {
+            AuthCommand::Login(login) => BridgeDomainCommand::AuthLogin {
+                scopes: crate::auth::challenge::union_scopes(
+                    login.scope.iter().map(|scope| Some(scope.as_str())),
+                ),
+            },
             AuthCommand::Logout => BridgeDomainCommand::AuthLogout,
             AuthCommand::Status => BridgeDomainCommand::AuthStatus,
         }),
@@ -1726,17 +1741,21 @@ async fn execute_inspect(context: &AppContext) -> Result<CommandOutput> {
     ))
 }
 
-async fn auth_login(context: &AppContext) -> Result<CommandOutput> {
+async fn auth_login(context: &AppContext, scopes: Option<String>) -> Result<CommandOutput> {
     if is_demo_config(&context.config) {
         return auth_login_demo(context).await;
     }
 
-    let (token, account, summary, mut lines, details) = if let Some((token, account)) =
+    let (stored, summary, mut lines, details) = if let Some((token, account)) =
         resolve_login_credentials(context)?
     {
+        if scopes.is_some() {
+            return Err(anyhow!(
+                "--scope applies to browser OAuth login only; a supplied bearer token is stored as-is"
+            ));
+        }
         (
-            token,
-            account,
+            StoredToken::bearer(token, account),
             "bearer token stored".to_owned(),
             vec![
                 "status: authenticated".to_owned(),
@@ -1765,43 +1784,74 @@ async fn auth_login(context: &AppContext) -> Result<CommandOutput> {
                 app_id: context.config_name.clone(),
                 message: "open browser to complete OAuth login".to_owned(),
             });
-        let oauth = crate::auth::oauth::login(crate::auth::oauth::OAuthLoginOptions {
+        let previous = context
+            .services
+            .token_store
+            .get(&context.config_name)
+            .await
+            .unwrap_or_default();
+        let mut options = crate::auth::oauth::OAuthLoginOptions::new(
             endpoint,
-            browser_open_command: context.config.auth.browser_open_command.clone(),
-            timeout: Duration::from_secs(
+            oauth_client_name(context),
+            Duration::from_secs(
                 context
                     .timeout_override
                     .unwrap_or(context.config.defaults.timeout_seconds)
                     .max(1),
             ),
-            client_name: oauth_client_name(context),
-        })?;
+        );
+        options.browser_open_command = context.config.auth.browser_open_command.clone();
+        options.auth = context.config.auth.clone();
+        options.registration_store = Some((
+            context.services.token_store.as_ref().clone(),
+            context.config_name.clone(),
+        ));
+        options.extra_scopes = scopes;
+        options.previous = previous;
+        let oauth = tokio::task::spawn_blocking(move || crate::auth::oauth::login(options))
+            .await
+            .map_err(|error| anyhow!("OAuth login task failed: {error}"))??;
         let mut lines = vec![
             "status: authenticated".to_owned(),
             format!("server: {}", context.config.server.display_name),
             format!("issuer: {}", oauth.issuer),
+            format!(
+                "client_registration: {}",
+                oauth.client_registration.replace('_', " ")
+            ),
         ];
+        if let Some(scope) = &oauth.token.scope {
+            lines.push(format!("scope: {}", scope));
+        }
         if let Some(expires_in) = oauth.expires_in {
             lines.push(format!("expires_in: {}s", expires_in));
         }
+        lines.push(format!(
+            "refresh_token: {}",
+            if oauth.token.refresh_token.is_some() {
+                "issued"
+            } else {
+                "not issued"
+            }
+        ));
         (
-            oauth.access_token,
-            oauth.account,
+            oauth.token.clone(),
             "OAuth login completed".to_owned(),
             lines,
             json!({
                 "method": "oauth_authorization_code_pkce",
                 "issuer": oauth.issuer,
                 "expires_in": oauth.expires_in,
+                "expires_at": oauth.token.expires_at,
+                "scope": oauth.token.scope,
+                "client_registration": oauth.client_registration,
+                "client_id": oauth.token.client_id,
+                "refresh_token_issued": oauth.token.refresh_token.is_some(),
             }),
         )
     };
+    let account = stored.account.clone();
 
-    let stored = StoredToken {
-        bearer_token: token,
-        account: account.clone(),
-        updated_at: jiff::Timestamp::now(),
-    };
     context
         .services
         .token_store
@@ -2038,24 +2088,55 @@ async fn auth_status(context: &AppContext) -> Result<CommandOutput> {
         .upsert_auth_session(record.clone())
         .await?;
 
+    let mut lines = vec![
+        format!("state: {}", state.as_str()),
+        format!(
+            "account: {}",
+            account.unwrap_or_else(|| "unknown".to_owned())
+        ),
+        format!("server: {}", context.config.server.display_name),
+        format!("updated: {}", updated_at.to_string()),
+    ];
+    // OAuth refresh material, when the token came from browser login.
+    let oauth = token.as_ref().filter(|t| t.issuer.is_some()).map(|t| {
+        json!({
+            "issuer": t.issuer,
+            "client_id": t.client_id,
+            "scope": t.scope,
+            "expires_at": t.expires_at,
+            "refreshable": crate::auth::token::can_refresh(t),
+        })
+    });
+    if let Some(token) = token.as_ref().filter(|t| t.issuer.is_some()) {
+        if let Some(issuer) = &token.issuer {
+            lines.push(format!("issuer: {}", issuer));
+        }
+        if let Some(scope) = &token.scope {
+            lines.push(format!("scope: {}", scope));
+        }
+        if let Some(expires_at) = token.expires_at {
+            lines.push(format!("expires: {}", expires_at));
+        }
+        lines.push(format!(
+            "refresh: {}",
+            if crate::auth::token::can_refresh(token) {
+                "available"
+            } else {
+                "unavailable (re-run auth login when the token expires)"
+            }
+        ));
+    }
     Ok(CommandOutput::new(
         &context.config_name,
         "auth status",
         format!("bridge auth is {}", state.as_str()),
-        vec![
-            format!("state: {}", state.as_str()),
-            format!(
-                "account: {}",
-                account.unwrap_or_else(|| "unknown".to_owned())
-            ),
-            format!("server: {}", context.config.server.display_name),
-            format!("updated: {}", updated_at.to_string()),
-        ],
+        lines,
         json!({
             "state": state,
             "account": record.account,
             "server": context.config.server.display_name,
             "updated_at": updated_at,
+            "oauth": oauth,
         }),
     ))
 }
@@ -2874,7 +2955,7 @@ fn command_summary(command: &BridgeDomainCommand) -> &'static str {
         BridgeDomainCommand::Read { .. } => "read",
         BridgeDomainCommand::List { .. } => "list",
         BridgeDomainCommand::Prompt { .. } => "prompt",
-        BridgeDomainCommand::AuthLogin => "auth login",
+        BridgeDomainCommand::AuthLogin { .. } => "auth login",
         BridgeDomainCommand::AuthLogout => "auth logout",
         BridgeDomainCommand::AuthStatus => "auth status",
         BridgeDomainCommand::JobsList => "jobs list",

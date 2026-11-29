@@ -215,6 +215,7 @@ impl AppConfig {
         self.app.validate()?;
         self.server.validate()?;
         self.logging.validate()?;
+        self.auth.validate()?;
         if let Some(branding) = &self.branding {
             branding.validate()?;
         }
@@ -586,13 +587,100 @@ pub struct PluginConfig {
     pub search_dirs: Vec<String>,
 }
 
-/// Authentication configuration — optional browser-open command for OAuth flows.
+/// Authentication configuration — browser command, token store location,
+/// and how `auth login` identifies itself to OAuth authorization servers.
+///
+/// Client registration follows the MCP 2026-07-28 priority order:
+/// pre-registered credentials in [`AuthConfig::clients`] (keyed by the
+/// authorization server's issuer), then a Client ID Metadata Document at
+/// [`AuthConfig::client_metadata_url`] when the server supports it, then
+/// (deprecated) Dynamic Client Registration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct AuthConfig {
     #[serde(default)]
     pub browser_open_command: Option<String>,
     #[serde(default)]
     pub token_store_file: Option<String>,
+    /// Pre-registered OAuth clients, keyed by authorization-server issuer
+    /// identifier (exact string, e.g. `https://auth.example.com`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clients: BTreeMap<String, OAuthClientConfig>,
+    /// HTTPS URL of a Client ID Metadata Document describing this CLI; used
+    /// as the `client_id` when the authorization server advertises
+    /// `client_id_metadata_document_supported`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_metadata_url: Option<String>,
+    /// Fixed loopback port for the OAuth redirect URI
+    /// (`http://127.0.0.1:<port>/callback`); default is an ephemeral port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_port: Option<u16>,
+}
+
+impl AuthConfig {
+    fn validate(&self) -> Result<()> {
+        for (issuer, client) in &self.clients {
+            if issuer.trim().is_empty() {
+                return Err(anyhow!("auth.clients keys must be issuer URLs"));
+            }
+            if client.client_id.trim().is_empty() {
+                return Err(anyhow!(
+                    "auth.clients.\"{issuer}\".client_id must not be empty"
+                ));
+            }
+            if client.client_secret.is_some() && client.client_secret_env.is_some() {
+                return Err(anyhow!(
+                    "auth.clients.\"{issuer}\": set client_secret or client_secret_env, not both"
+                ));
+            }
+            if let Some(redirect_uri) = &client.redirect_uri {
+                crate::auth::registration::parse_loopback_redirect(redirect_uri)
+                    .with_context(|| format!("auth.clients.\"{issuer}\".redirect_uri"))?;
+            }
+        }
+        if let Some(url) = &self.client_metadata_url {
+            crate::auth::registration::validate_client_metadata_url(url)
+                .context("auth.client_metadata_url")?;
+        }
+        if self.redirect_port == Some(0) {
+            return Err(anyhow!(
+                "auth.redirect_port must be between 1 and 65535 (omit it for an ephemeral port)"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A pre-registered OAuth client for one authorization server.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct OAuthClientConfig {
+    pub client_id: String,
+    /// Client secret for confidential clients. Prefer `client_secret_env`
+    /// so the secret stays out of the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    /// Name of an environment variable holding the client secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_env: Option<String>,
+    /// Loopback redirect URI registered for this client
+    /// (`http://127.0.0.1:<port>/<path>`); omit the port to accept any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+}
+
+impl OAuthClientConfig {
+    /// The client secret, from `client_secret` or the `client_secret_env`
+    /// environment variable.
+    pub fn resolve_secret(&self) -> Result<Option<String>> {
+        if let Some(secret) = &self.client_secret {
+            return Ok(Some(secret.clone()));
+        }
+        match &self.client_secret_env {
+            Some(var) => std::env::var(var)
+                .map(Some)
+                .map_err(|_| anyhow!("environment variable {var} (client_secret_env) is not set")),
+            None => Ok(None),
+        }
+    }
 }
 
 /// Event delivery configuration — controls which runtime event sinks are active.
@@ -1320,6 +1408,40 @@ pub(crate) mod tests {
             std::env::remove_var("MCP2CLI_TELEMETRY__ENABLED");
         }
         assert!(!loaded.expect("config should load").config.telemetry.enabled);
+    }
+
+    #[test]
+    fn loads_and_validates_oauth_client_settings() {
+        let _env = telemetry_env_lock();
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+        let layout = test_layout(dir.path());
+        let load = |auth: &str| {
+            let path = write_config(dir.path(), &format!("{SERVER}auth:\n{auth}"));
+            AppConfig::load_named("email", Some(&path), &layout).map(|loaded| loaded.config.auth)
+        };
+
+        let auth = load(
+            "  client_metadata_url: https://cli.example/mcp2cli/client.json\n  redirect_port: 33418\n  clients:\n    \"https://auth.example.com\":\n      client_id: abc\n      client_secret_env: ACME_SECRET\n      redirect_uri: http://127.0.0.1:33418/callback\n",
+        )
+        .expect("auth config should load");
+        assert_eq!(
+            auth.client_metadata_url.as_deref(),
+            Some("https://cli.example/mcp2cli/client.json")
+        );
+        assert_eq!(auth.redirect_port, Some(33418));
+        let client = &auth.clients["https://auth.example.com"];
+        assert_eq!(client.client_id, "abc");
+        assert_eq!(client.client_secret_env.as_deref(), Some("ACME_SECRET"));
+
+        for bad in [
+            "  client_metadata_url: http://cli.example/client.json\n",
+            "  client_metadata_url: https://cli.example/\n",
+            "  clients:\n    \"https://a.example\":\n      client_id: \"\"\n",
+            "  clients:\n    \"https://a.example\":\n      client_id: x\n      redirect_uri: https://cli.example/cb\n",
+            "  clients:\n    \"https://a.example\":\n      client_id: x\n      client_secret: s\n      client_secret_env: S\n",
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
