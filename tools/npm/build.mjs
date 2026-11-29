@@ -71,7 +71,7 @@ function writeJson(path, value) {
 }
 
 function buildPlatformPackage(platform, binary, args) {
-  const name = `@mcp2cli/${platform.key}`;
+  const name = `@mcp2cli-dev/${platform.key}`;
   const dir = join(args.out, platform.key);
   mkdirSync(join(dir, "bin"), { recursive: true });
   copyFileSync(binary, join(dir, "bin", "mcp2cli"));

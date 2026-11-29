@@ -3,7 +3,7 @@
 // The `mcp2cli` npm package: locates the native mcp2cli binary that npm
 // installed for this platform and runs it.
 //
-// The binary ships in one small package per platform (`@mcp2cli/linux-x64`, …),
+// The binary ships in one small package per platform (`@mcp2cli-dev/linux-x64`, …),
 // each marked with `os`/`cpu` and listed here as an optional dependency, so npm
 // installs exactly the one that matches and skips the rest. Nothing is
 // downloaded at install time and there is no postinstall script.
@@ -14,10 +14,10 @@
 const { spawn } = require("node:child_process");
 
 const PLATFORM_PACKAGES = {
-  "linux-x64": "@mcp2cli/linux-x64",
-  "linux-arm64": "@mcp2cli/linux-arm64",
-  "darwin-x64": "@mcp2cli/darwin-x64",
-  "darwin-arm64": "@mcp2cli/darwin-arm64",
+  "linux-x64": "@mcp2cli-dev/linux-x64",
+  "linux-arm64": "@mcp2cli-dev/linux-arm64",
+  "darwin-x64": "@mcp2cli-dev/darwin-x64",
+  "darwin-arm64": "@mcp2cli-dev/darwin-arm64",
 };
 
 /**
