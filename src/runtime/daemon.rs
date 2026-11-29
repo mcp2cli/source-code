@@ -144,7 +144,7 @@ pub async fn run_daemon(
         pid: std::process::id(),
         config_name: config_name.to_owned(),
         socket_path: socket_path.to_string_lossy().into_owned(),
-        started_at: chrono::Utc::now().to_rfc3339(),
+        started_at: jiff::Timestamp::now().to_string(),
     };
     write_daemon_info(&pid_path, &info)?;
 

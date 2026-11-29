@@ -1,4 +1,5 @@
-import { defineCollection, z } from 'astro:content';
+import { defineCollection } from 'astro:content';
+import { z } from 'astro/zod';
 import { glob } from 'astro/loaders';
 
 // Read all markdown docs from the repo-root docs/ directory. AGENTS.md is
@@ -14,7 +15,7 @@ const docs = defineCollection({
       title: z.string().optional(),
       description: z.string().optional(),
     })
-    .passthrough(),
+    .loose(),
 });
 
 export const collections = { docs };

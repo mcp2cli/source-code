@@ -203,6 +203,9 @@ fn dispatch_target_category(target: &DispatchTarget) -> &str {
                 Some("complete") => "complete",
                 Some("subscribe") => "subscribe",
                 Some("unsubscribe") => "subscribe",
+                Some("watch") => "watch",
+                Some("skills") => "skills",
+                Some("events") => "events",
                 Some("get") => "resource_read",
                 Some(_) => "command", // tool/prompt/template — we don't log the name
                 None => "unknown",
@@ -432,6 +435,7 @@ fn build_adhoc_config(transport: &AdHocTransport) -> (AppConfig, String) {
                     endpoint: Some(url.clone()),
                     stdio: StdioServerConfig::default(),
                     protocol_version: None,
+                    accept_language: None,
                 },
                 ..AppConfig::default()
             };
@@ -461,6 +465,7 @@ fn build_adhoc_config(transport: &AdHocTransport) -> (AppConfig, String) {
                         env: env.iter().cloned().collect(),
                     },
                     protocol_version: None,
+                    accept_language: None,
                 },
                 ..AppConfig::default()
             };

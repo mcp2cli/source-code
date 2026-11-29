@@ -125,6 +125,15 @@ email jobs watch --latest
 email jobs cancel --latest
 ```
 
+### Notifications, skills and events (MCP 2026-07-28 servers)
+
+```bash
+email watch --resource mail://inbox --limit 1   # wait for the next update (NDJSON)
+email skills list                               # Agent Skills served by the server
+email skills read refunds                       # SKILL.md, digest-verified
+email events poll email.received --watch        # one JSON line per event
+```
+
 ### Create a config and alias
 
 ```bash

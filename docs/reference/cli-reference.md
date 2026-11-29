@@ -348,6 +348,7 @@ email get mail://thread/123
 
 ```bash
 email auth login           # Start browser OAuth, or store a supplied bearer token
+email auth login --scope files:write   # Re-authorize with extra scopes (step-up)
 email auth logout          # Clear stored credentials
 email auth status          # Show current auth state
 ```
@@ -356,7 +357,11 @@ For streamable-HTTP configs, `auth login` starts OAuth authorization-code + PKCE
 when no token is supplied. Existing bearer-token workflows still work via piped
 stdin (`echo "$TOKEN" | email auth login`) or
 `--input-json '{"bearer_token": "<token>"}'`. With `--non-interactive` and no
-token available it fails fast.
+token available it fails fast. `--scope` (repeatable) adds scopes to the
+browser OAuth request on top of the server's defaults and the scopes already
+granted — the fix for an `insufficient_scope` error. See
+[Authentication](../features/authentication.md) for client registration,
+refresh, and step-up behavior.
 
 ---
 
@@ -409,6 +414,48 @@ Requests tab-completion values from the server.
 
 ---
 
+## Watch Command
+
+Hold a `subscriptions/listen` stream open (MCP 2026-07-28) and print each notification as one JSON line.
+
+```bash
+<alias> watch [--tools] [--resources] [--prompts] [--events] [--resource URI]... [--task TASK_ID]... [--limit N]
+```
+
+| Flag | Meaning |
+|---|---|
+| `--tools` / `--resources` / `--prompts` | List-changed notifications for that primitive (all three when no filter is given) |
+| `--resource URI` | `notifications/resources/updated` for this URI (repeatable) |
+| `--task TASK_ID` | `notifications/tasks` for this task (Tasks extension, repeatable) |
+| `--events` | `notifications/events/list_changed` (Events extension) |
+| `--limit N` | Exit after N notifications |
+
+## Skills Commands
+
+Agent Skills served through the MCP Skills extension. See [MCP Extensions](../features/mcp-extensions.md#skills).
+
+| Command | Description |
+|---|---|
+| `skills list` | List published skills (paginated `skills/list`) |
+| `skills show <NAME\|URI>` | Frontmatter and file manifest (`skills/get`) |
+| `skills read <NAME\|URI> [--file PATH]` | Print `SKILL.md` or a file relative to the skill root, digest-verified |
+| `skills pull <NAME\|URI> [--out DIR] [--allow-dynamic]` | Download every file, verified, into `DIR/<config>/…` (default `skills`) |
+| `skills ls-dir <URI>` | List a directory resource (`resources/directory/read`; needs `directoryRead`) |
+
+## Events Commands
+
+Server events through the MCP Events extension. See [MCP Extensions](../features/mcp-extensions.md#events).
+
+| Command | Description |
+|---|---|
+| `events list` | Event types with their delivery modes |
+| `events poll <NAME> [--cursor C] [--max-events N] [--max-age-ms MS] [--watch] [--min-interval-ms MS]` | Poll once, or keep polling with `--watch` (NDJSON) |
+| `events stream <NAME> [--cursor C] [--max-age-ms MS] [--heartbeat-ms MS] [--limit N]` | Push stream (`events/stream`), NDJSON until Ctrl+C or `--limit` |
+| `events subscribe <NAME> --callback-url URL [--secret whsec_…] [--cursor C] [--ttl-ms MS \| --no-expiry]` | Register or refresh a webhook subscription |
+| `events unsubscribe <NAME> --callback-url URL` | Remove a webhook subscription |
+
+Every `events` subcommand that targets an event type accepts subscription arguments as repeatable `--arg KEY=VALUE` (JSON-parsed when valid) or `--args-json '{…}'`.
+
 ## Argument Input Methods
 
 Multiple sources for tool arguments, merged in order (later wins):
@@ -443,6 +490,8 @@ email send --args-file base.json --args-json '{"subject": "Hi"}' --to final@exam
 | `MCP2CLI_SERVER__TRANSPORT` | Override transport type |
 | `MCP2CLI_DEFAULTS__OUTPUT` | Override default output format |
 | `MCP2CLI_DEFAULTS__TIMEOUT_SECONDS` | Override default timeout |
+| `MCP2CLI_SERVER__ACCEPT_LANGUAGE` | Override `server.accept_language` |
+| `TRACEPARENT` / `TRACESTATE` / `BAGGAGE` | W3C trace context forwarded into every MCP request's `_meta` (SEP-414), so a run inside a traced pipeline joins the caller's trace |
 | `SSL_CERT_FILE` | Extra CA certificate(s) (PEM) to trust for every outbound HTTPS connection — MCP transport, telemetry, and OAuth — on top of the bundled roots. Same convention as curl/Python/Go. See [Transports](../features/transports.md#custom-ca-certificates-ssl_cert_file). |
 
 Pattern: `MCP2CLI_` prefix + config path with `__` as separator.

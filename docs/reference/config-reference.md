@@ -27,6 +27,7 @@ server:
   transport: streamable_http                 # streamable_http | stdio
   endpoint: "http://localhost:3001/mcp"      # Required for streamable_http transport
   protocol_version: auto                     # auto | 2026-07-28 | 2025-11-25
+  accept_language: null                      # e.g. "de-CH, en;q=0.5" (2026-07-28 servers)
   stdio:
     command: "npx"                           # Subprocess command (required for stdio)
     args:                                    # Subprocess arguments
@@ -54,6 +55,12 @@ logging:
 auth:
   browser_open_command: "xdg-open"           # For OAuth browser flows (null = disabled)
   token_store_file: null                     # Custom token path (auto-derived if null)
+  # clients:                                 # Pre-registered OAuth clients, keyed by AS issuer
+  #   "https://auth.example.com":
+  #     client_id: mcp2cli-acme
+  #     client_secret_env: ACME_OAUTH_CLIENT_SECRET
+  # client_metadata_url: https://example.com/mcp2cli/client.json   # Client ID Metadata Document
+  # redirect_port: 33418                     # Fixed loopback callback port
 
 events:
   enable_stdio_events: true                  # Human-readable events on stderr
@@ -74,6 +81,7 @@ discovery:                                   # Optional: where the command list 
   auto: true                                 # Discover on demand when nothing is cached
   snapshot: null                             # Inventory snapshot, relative to this file
   ttl_seconds: null                          # Re-discover when the list is older than this
+  server_ttl: true                           # Honor the server's ttlMs/cacheScope hints
 
 branding:                                    # Optional: publish as a CLI under its own name
   name: "email"                              # Product name (data dir, OAuth client, clientInfo)
@@ -150,6 +158,19 @@ Which MCP protocol revision to speak:
 - `2025-11-25` — legacy only. Skips the probe and goes straight to the
   `initialize` handshake (saves one round trip on servers you know are
   legacy).
+
+#### `server.accept_language`
+
+| Type | Default |
+|------|---------|
+| `string \| null` | `null` |
+
+Preferred languages for server-generated text (tool descriptions, prompts,
+error messages), in HTTP `Accept-Language` syntax — e.g. `de-CH, de;q=0.9,
+en;q=0.5`. Sent to MCP 2026-07-28 servers on every request as
+`_meta["io.modelcontextprotocol/acceptLanguage"]` (SEP-2792). mcp2cli never
+derives it from your locale; leave it unset to send nothing. Servers that do
+not support the convention ignore it.
 
 #### `server.endpoint`
 
@@ -280,6 +301,45 @@ Command to open URLs in the browser (for OAuth flows). Examples: `xdg-open`, `op
 | `string \| null` | `null` (auto-derived) |
 
 Custom path for token storage. If null, defaults to `instances/<name>/tokens.json`.
+
+#### `auth.clients`
+
+| Type | Default |
+|------|---------|
+| `map<issuer, client>` | `{}` |
+
+Pre-registered OAuth clients, keyed by the authorization server's issuer identifier exactly as it appears in its metadata (e.g. `https://auth.example.com` — no trailing slash unless the issuer has one). Used before any other registration mechanism, and only for that issuer. Each entry:
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `client_id` | `string` (required) | The registered client id |
+| `client_secret` | `string \| null` | Secret for confidential clients (prefer `client_secret_env`) |
+| `client_secret_env` | `string \| null` | Environment variable holding the secret; mutually exclusive with `client_secret` |
+| `redirect_uri` | `string \| null` | The loopback redirect URI registered for the client (`http://127.0.0.1:<port>/<path>`; omit the port to accept any). Default `http://127.0.0.1:<ephemeral>/callback` |
+
+```yaml
+auth:
+  clients:
+    "https://auth.example.com":
+      client_id: mcp2cli-acme
+      client_secret_env: ACME_OAUTH_CLIENT_SECRET
+```
+
+#### `auth.client_metadata_url`
+
+| Type | Default |
+|------|---------|
+| `string \| null` | `null` |
+
+HTTPS URL (with a path, no fragment) of a [Client ID Metadata Document](../features/authentication.md#client-id-metadata-document) describing this CLI. Used as the `client_id` when the authorization server advertises `client_id_metadata_document_supported` and no `auth.clients` entry matches. The document must list at least one loopback `redirect_uris` entry.
+
+#### `auth.redirect_port`
+
+| Type | Default |
+|------|---------|
+| `integer \| null` | `null` (ephemeral port) |
+
+Fixed port for the loopback OAuth redirect URI (`http://127.0.0.1:<port>/callback`), for authorization servers that match redirect URIs exactly.
 
 ---
 
@@ -434,7 +494,21 @@ Path to an inventory snapshot written by `mcp2cli package snapshot`, relative to
 |------|---------|
 | `integer` | `null` (never) |
 
-Before running a command, re-discover if the cached command list is older than this many seconds. If the refresh fails, the stale list is kept and nothing is reported. `--help` never triggers a refresh.
+Before running a command, re-discover if the cached command list is older than this many seconds. If the refresh fails, the stale list is kept and nothing is reported. `--help` never triggers a refresh. When set, this overrides the server's own cache hints (`discovery.server_ttl`).
+
+#### `discovery.server_ttl`
+
+| Type | Default |
+|------|---------|
+| `boolean` | `true` |
+
+Honor the freshness hints MCP 2026-07-28 servers attach to list results
+(`ttlMs`, `cacheScope`; SEP-2549) when `ttl_seconds` is not set. Before a
+command runs, a cached list whose server TTL has passed is re-fetched (a
+server answering `ttlMs: 0` is therefore re-listed before every command), and
+a list marked `private` is never reused after the credential changes (for
+example after `auth login` as a different user). A failed refresh keeps the
+stale list. Set to `false` to keep the cached list until `ls` refreshes it.
 
 ---
 

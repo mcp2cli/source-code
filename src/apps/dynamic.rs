@@ -39,6 +39,9 @@ const RUNTIME_COMMANDS: &[&str] = &[
     "complete",
     "subscribe",
     "unsubscribe",
+    "watch",
+    "skills",
+    "events",
 ];
 
 // ---------------------------------------------------------------------------
@@ -164,7 +167,17 @@ pub fn build_dynamic_cli(
                 .about("Authentication management")
                 .subcommand_required(true)
                 .arg_required_else_help(true)
-                .subcommand(clap::Command::new("login").about("Authenticate with the server"))
+                .subcommand(
+                    clap::Command::new("login")
+                        .about("Authenticate with the server")
+                        .arg(
+                            clap::Arg::new("scope")
+                                .long("scope")
+                                .value_name("SCOPE")
+                                .action(clap::ArgAction::Append)
+                                .help("Extra OAuth scope(s) to request (step-up)"),
+                        ),
+                )
                 .subcommand(clap::Command::new("logout").about("Clear stored credentials"))
                 .subcommand(clap::Command::new("status").about("Show current auth state")),
         )
@@ -317,7 +330,10 @@ pub fn build_dynamic_cli(
                         .required(true)
                         .help("Resource URI to unsubscribe from"),
                 ),
-        );
+        )
+        .subcommand(crate::apps::extensions::watch_command())
+        .subcommand(crate::apps::extensions::skills_command())
+        .subcommand(crate::apps::extensions::events_command());
 
     // Legacy hidden aliases for backward compatibility
     let legacy = clap::Command::new("legacy")
@@ -596,6 +612,12 @@ pub enum DynamicCommand {
     Unsubscribe {
         uri: String,
     },
+    /// Hold a `subscriptions/listen` stream open (MCP 2026-07-28).
+    Watch(crate::apps::extensions::WatchCommand),
+    /// Skills extension (SEP-2640).
+    Skills(crate::apps::extensions::SkillsCommand),
+    /// Events extension (SEP-3415).
+    Events(crate::apps::extensions::EventsCommand),
     /// Legacy pass-through to old bridge.
     LegacyBridge,
 }
@@ -748,6 +770,15 @@ pub fn parse_dynamic(
                 .ok_or_else(|| anyhow!("subscribe requires a URI"))?
                 .clone();
             DynamicCommand::Subscribe { uri }
+        }
+        "watch" if builtin_enabled(branding, "watch") => {
+            DynamicCommand::Watch(crate::apps::extensions::parse_watch(sub_matches))
+        }
+        "skills" if builtin_enabled(branding, "skills") => {
+            DynamicCommand::Skills(crate::apps::extensions::parse_skills(sub_matches)?)
+        }
+        "events" if builtin_enabled(branding, "events") => {
+            DynamicCommand::Events(crate::apps::extensions::parse_events(sub_matches)?)
         }
         "unsubscribe" if builtin_enabled(branding, "unsubscribe") => {
             let uri = sub_matches
@@ -1097,6 +1128,15 @@ pub async fn execute_dynamic(
 
         DynamicCommand::Subscribe { uri } => execute_subscribe(&uri, context).await?,
         DynamicCommand::Unsubscribe { uri } => execute_unsubscribe(&uri, context).await?,
+        DynamicCommand::Watch(command) => {
+            crate::apps::extensions::execute_watch(command, context).await?
+        }
+        DynamicCommand::Skills(command) => {
+            crate::apps::extensions::execute_skills(command, context).await?
+        }
+        DynamicCommand::Events(command) => {
+            crate::apps::extensions::execute_events(command, context).await?
+        }
 
         DynamicCommand::JobsList => execute_jobs_list(context).await?,
         DynamicCommand::JobsShow { job_id, latest } => {
@@ -1296,13 +1336,18 @@ async fn execute_ls(
         if let Some(items) = result {
             let filtered = apply_filter(&items, &filter, |item| {
                 item.get("uri")
+                    .or_else(|| item.get("uriTemplate"))
                     .or_else(|| item.get("name"))
                     .and_then(Value::as_str)
             });
             if !filtered.is_empty() {
                 lines.push("RESOURCES:".to_owned());
                 for item in &filtered {
-                    let uri = item.get("uri").and_then(Value::as_str).unwrap_or("?");
+                    let uri = item
+                        .get("uri")
+                        .or_else(|| item.get("uriTemplate"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
                     let title = item.get("title").and_then(Value::as_str);
                     let desc = item
                         .get("description")
@@ -1816,6 +1861,7 @@ async fn try_discover(context: &AppContext, category: DiscoveryCategory) -> Opti
     let result = context
         .perform(McpOperation::Discover {
             category: category.clone(),
+            cursor: None,
         })
         .await;
 
@@ -1823,9 +1869,11 @@ async fn try_discover(context: &AppContext, category: DiscoveryCategory) -> Opti
         Ok(McpOperationResult::Discovery {
             items,
             category: cat,
+            cache,
             ..
         }) => {
             // Cache the results
+            let freshness = crate::apps::inventory::freshness(context, cache).await;
             let _ = context
                 .services
                 .state_store
@@ -1834,6 +1882,7 @@ async fn try_discover(context: &AppContext, category: DiscoveryCategory) -> Opti
                     &context.config_name,
                     cat,
                     items.clone(),
+                    freshness,
                 )
                 .await;
             Some(items)

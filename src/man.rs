@@ -67,7 +67,7 @@ pub struct ManPageContext<'a> {
 pub fn generate(ctx: &ManPageContext<'_>) -> String {
     let mut out = String::new();
 
-    let date = chrono::Utc::now().format("%B %Y").to_string(); // e.g. "March 2026"
+    let date = jiff::Timestamp::now().strftime("%B %Y").to_string(); // e.g. "March 2026"
     let version = env!("CARGO_PKG_VERSION");
     let name_upper = ctx.name.to_ascii_uppercase();
 
@@ -380,7 +380,7 @@ pub fn install(name: &str, content: &str, man_dir: &Path) -> Result<PathBuf> {
 /// ad-hoc mode, and every host command.
 pub fn generate_host() -> String {
     let mut out = String::new();
-    let date = chrono::Utc::now().format("%B %Y").to_string();
+    let date = jiff::Timestamp::now().strftime("%B %Y").to_string();
     let version = env!("CARGO_PKG_VERSION");
 
     // ---- Title header -------------------------------------------------------

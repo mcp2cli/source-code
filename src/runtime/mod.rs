@@ -23,8 +23,8 @@
 //! - [`sinks`] — concrete `EventSink` implementations.
 //! - [`daemon`] — long-running IPC daemon that holds warm MCP
 //!   connections so repeated invocations don't pay the init cost.
-//! - [`token_store`] — encrypted-at-rest token store for OAuth flows
-//!   and bearer-token transports.
+//! - [`token_store`] — owner-only (0600) store for bearer tokens, OAuth
+//!   refresh material, and per-issuer client registrations.
 
 pub mod daemon;
 mod events;
@@ -39,7 +39,7 @@ pub use host::{RuntimeHost, RuntimeServices};
 pub use sinks::{CommandExecSink, HttpWebhookSink, SseServerSink, UnixSocketSink};
 pub use snapshot::{InventorySnapshot, SNAPSHOT_SCHEMA_VERSION};
 pub use state::{
-    AuthSessionRecord, AuthSessionState, DiscoveryInventoryView, JobRecord, JobStatus,
-    NegotiatedCapabilityView, StateStore,
+    AuthSessionRecord, AuthSessionState, CategoryFreshness, DiscoveryInventoryView, JobRecord,
+    JobStatus, NegotiatedCapabilityView, StateStore,
 };
-pub use token_store::{StoredToken, TokenStore};
+pub use token_store::{StoredClientRegistration, StoredToken, TokenStore};

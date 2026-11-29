@@ -2,7 +2,10 @@
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
   "release": {
     "projects": ["mcp2cli"],
-    "releaseTagPattern": "v{version}",
+    "releaseTag": {
+      "pattern": "v{version}",
+      "checkAllBranchesWhen": ["main", "next", "develop"]
+    },
     "git": {
       "commit": true,
       "commitMessage": "chore(release): v{version}",
@@ -16,7 +19,6 @@
         "skipLockFileUpdate": true
       }
     },
-    "releaseTagPatternCheckAllBranchesWhen": ["main", "next", "develop"],
     "changelog": {
       "automaticFromRef": true,
       "workspaceChangelog": {
@@ -78,6 +80,12 @@
         }
       }
     }
+  },
+  "affected": {
+    "legacy": true
+  },
+  "migrate": {
+    "createCommits": false
   },
   "targetDefaults": {},
   "parallel": 1

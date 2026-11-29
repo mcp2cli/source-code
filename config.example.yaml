@@ -34,6 +34,17 @@ logging:
 
 auth:
   browser_open_command: null           # Optional command for OAuth browser flows
+  # OAuth client registration (MCP 2026-07-28 priority order):
+  # 1. Pre-registered clients, keyed by the authorization server's exact issuer.
+  # clients:
+  #   "https://auth.example.com":
+  #     client_id: mcp2cli-acme
+  #     client_secret_env: ACME_OAUTH_CLIENT_SECRET   # confidential clients only
+  #     redirect_uri: http://127.0.0.1:33418/callback # as registered (omit port = any)
+  # 2. Client ID Metadata Document, used when the AS advertises support.
+  # client_metadata_url: https://example.com/mcp2cli/client.json
+  # 3. Otherwise Dynamic Client Registration (deprecated) when available.
+  # redirect_port: 33418               # Fixed loopback callback port (default: ephemeral)
 
 events:
   enable_stdio_events: true            # Human-readable events on stderr

@@ -2,7 +2,8 @@ import { defineConfig } from 'astro/config';
 import mdx from '@astrojs/mdx';
 import react from '@astrojs/react';
 import sitemap from '@astrojs/sitemap';
-import tailwind from '@astrojs/tailwind';
+import tailwindcss from '@tailwindcss/vite';
+import { unified } from '@astrojs/markdown-remark';
 import expressiveCode from 'astro-expressive-code';
 import { remarkMermaid } from './src/lib/remark-mermaid';
 import { rehypeStripFirstH1 } from './src/lib/rehype-strip-first-h1';
@@ -22,14 +23,24 @@ export default defineConfig({
     // `mdx()` in the integration array.
     expressiveCode(),
     mdx(),
-    tailwind({ applyBaseStyles: false }),
     sitemap(),
   ],
+  // Astro 7 defaults compressHTML to 'jsx', which strips whitespace
+  // between inline elements; keep the v6 behaviour so inline text in
+  // templates renders unchanged.
+  compressHTML: true,
   markdown: {
-    remarkPlugins: [remarkMermaid],
-    rehypePlugins: [rehypeStripFirstH1, rehypeResolveLinks],
+    // Astro 7 defaults to the Sätteri markdown processor; our custom
+    // remark/rehype plugins need the unified pipeline from
+    // @astrojs/markdown-remark.
+    processor: unified({
+      remarkPlugins: [remarkMermaid],
+      rehypePlugins: [rehypeStripFirstH1, rehypeResolveLinks],
+    }),
   },
   vite: {
+    // Tailwind CSS v4 runs as a Vite plugin (replaces @astrojs/tailwind).
+    plugins: [tailwindcss()],
     server: {
       fs: {
         // Allow serving files from one level up (for ../docs content).

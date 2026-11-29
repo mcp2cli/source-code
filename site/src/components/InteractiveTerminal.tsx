@@ -193,12 +193,12 @@ const jitterDelay = () =>
 // stays in lockstep with expressive-code fences.
 // -------------------------------------------------------------
 
-const BODY_BG = 'bg-[color:var(--code-bg)]';
-const TITLEBAR_BG = 'bg-[color:var(--code-chrome)]';
-const BORDER = 'border-[color:var(--code-hairline)]';
-const TEXT_FG = 'text-[color:var(--code-fg)]';
-const TEXT_MUTED = 'text-[color:var(--code-fg-muted)]';
-const TEXT_OK = 'text-[color:var(--code-ok)]';
+const BODY_BG = 'bg-(--code-bg)';
+const TITLEBAR_BG = 'bg-(--code-chrome)';
+const BORDER = 'border-(--code-hairline)';
+const TEXT_FG = 'text-(--code-fg)';
+const TEXT_MUTED = 'text-(--code-fg-muted)';
+const TEXT_OK = 'text-(--code-ok)';
 
 // -------------------------------------------------------------
 // Shell-command tokenizer — enough to get a zsh-ish vibe on each
@@ -266,15 +266,15 @@ function tokenizeShell(text: string): Tok[] {
 function tokenClass(cls: string | null): string {
   switch (cls) {
     case 'tok-cmd':
-      return 'text-[color:var(--tok-cmd)]';
+      return 'text-(--tok-cmd)';
     case 'tok-flag':
-      return 'text-[color:var(--tok-flag)]';
+      return 'text-(--tok-flag)';
     case 'tok-str':
-      return 'text-[color:var(--tok-str)]';
+      return 'text-(--tok-str)';
     case 'tok-url':
-      return 'text-[color:var(--tok-url)]';
+      return 'text-(--tok-url)';
     case 'tok-op':
-      return 'text-[color:var(--tok-op)]';
+      return 'text-(--tok-op)';
     default:
       return TEXT_FG;
   }
@@ -347,7 +347,7 @@ function LineBody({
         <>
           <HighlightedCommand text={revealed} />
           {line.comment ? (
-            <span className={`text-[color:var(--tok-com)]`}>
+            <span className={`text-(--tok-com)`}>
               {'  ' + line.comment}
             </span>
           ) : null}
@@ -361,7 +361,7 @@ function Caret() {
   return (
     <span
       aria-hidden="true"
-      className="ml-[1px] inline-block h-[1em] w-[0.55em] -translate-y-[1px] bg-[color:var(--code-fg)] align-middle animate-[terminal-blink_1.1s_step-end_infinite]"
+      className="ml-px inline-block h-[1em] w-[0.55em] -translate-y-px bg-(--code-fg) align-middle animate-[terminal-blink_1.1s_step-end_infinite]"
     />
   );
 }
@@ -390,7 +390,7 @@ function StaticLines({ lines }: { lines: Line[] }) {
             <span className={`${TEXT_MUTED} select-none`}>$ </span>
             <HighlightedCommand text={line.text} />
             {line.comment ? (
-              <span className={`text-[color:var(--tok-com)]`}>
+              <span className={`text-(--tok-com)`}>
                 {'  ' + line.comment}
               </span>
             ) : null}
@@ -533,7 +533,7 @@ function WizardBody({
                 highlight
                   ? `${TITLEBAR_BG} ${TEXT_FG}`
                   : `${TEXT_MUTED}`
-              } ${clickable ? 'cursor-pointer transition hover:text-[color:var(--code-fg)]' : ''}`}
+              } ${clickable ? 'cursor-pointer transition hover:text-(--code-fg)' : ''}`}
             >
               <span
                 aria-hidden="true"
@@ -636,7 +636,7 @@ function Wizard({
       ref={containerRef}
       tabIndex={0}
       onKeyDown={handleKey}
-      className="mb-3 outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--code-fg-muted)] rounded"
+      className="mb-3 outline-hidden focus-visible:ring-1 focus-visible:ring-(--code-fg-muted) rounded"
     >
       <WizardBody
         question={question}
@@ -856,7 +856,7 @@ export default function InteractiveTerminal() {
         onClick={restart}
         aria-label="Restart demo"
         title="Restart"
-        className={`absolute right-[0.35rem] top-[0.35rem] z-10 flex h-7 w-7 items-center justify-center rounded ${TEXT_MUTED} transition hover:bg-[color:var(--code-chrome)] hover:${TEXT_FG} focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--code-fg-muted)]`}
+        className={`absolute right-[0.35rem] top-[0.35rem] z-10 flex h-7 w-7 items-center justify-center rounded ${TEXT_MUTED} transition hover:bg-(--code-chrome) hover:${TEXT_FG} focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-(--code-fg-muted)`}
       >
         <svg
           viewBox="0 0 24 24"

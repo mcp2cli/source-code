@@ -15,70 +15,112 @@
 //! roots are never removed — unsetting `SSL_CERT_FILE` restores exactly
 //! the previous behavior.
 
+use std::time::Duration;
+
 use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::{CertificateDer, pem::PemObject};
 
-/// Build the root certificate store: bundled webpki roots, plus any PEM
-/// certificates found at `SSL_CERT_FILE`, if set. A missing or unreadable
-/// `SSL_CERT_FILE` degrades to the bundled roots with a warning rather
-/// than failing outbound connections outright.
-pub fn root_cert_store() -> RootCertStore {
-    let mut store = RootCertStore::empty();
-    store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
+/// Extra CA certificates from `SSL_CERT_FILE`, if set. Unreadable files and
+/// unparsable entries are logged and skipped — they never disable TLS.
+fn extra_ca_certificates() -> Vec<CertificateDer<'static>> {
     let Ok(path) = std::env::var("SSL_CERT_FILE") else {
-        return store;
+        return Vec::new();
     };
 
-    let file = match std::fs::File::open(&path) {
-        Ok(file) => file,
+    let iter = match CertificateDer::pem_file_iter(&path) {
+        Ok(iter) => iter,
         Err(error) => {
             tracing::warn!(
                 path = %path,
                 %error,
                 "SSL_CERT_FILE is set but could not be opened; using bundled CA roots only"
             );
-            return store;
+            return Vec::new();
         }
     };
 
-    let mut reader = std::io::BufReader::new(file);
-    let (mut added, mut failed) = (0usize, 0usize);
-    for cert in rustls_pemfile::certs(&mut reader) {
-        match cert.and_then(|cert| {
-            store
-                .add(cert)
-                .map_err(|error| std::io::Error::other(error.to_string()))
-        }) {
-            Ok(()) => added += 1,
+    let mut certs = Vec::new();
+    let mut failed = 0usize;
+    for cert in iter {
+        match cert {
+            Ok(cert) => certs.push(cert),
             Err(_) => failed += 1,
         }
-    }
-
-    if added > 0 {
-        tracing::debug!(
-            path = %path,
-            added,
-            "loaded extra CA certificate(s) from SSL_CERT_FILE"
-        );
     }
     if failed > 0 {
         tracing::warn!(
             path = %path,
             failed,
-            "SSL_CERT_FILE contained certificate(s) that could not be parsed or trusted"
+            "SSL_CERT_FILE contained certificate(s) that could not be parsed"
         );
     }
+    certs
+}
 
+/// The rustls trust store: bundled Mozilla roots plus `SSL_CERT_FILE` extras.
+pub fn root_cert_store() -> RootCertStore {
+    let mut store = RootCertStore::empty();
+    store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    let extras = extra_ca_certificates();
+    if extras.is_empty() {
+        return store;
+    }
+    let (added, failed) = store.add_parsable_certificates(extras);
+    if added > 0 {
+        tracing::debug!(added, "loaded extra CA certificate(s) from SSL_CERT_FILE");
+    }
+    if failed > 0 {
+        tracing::warn!(
+            failed,
+            "SSL_CERT_FILE contained certificate(s) that could not be trusted"
+        );
+    }
     store
 }
 
-/// Build a rustls `ClientConfig` from [`root_cert_store`] — the shape
-/// both the hyper (MCP transport) and ureq (telemetry, OAuth) HTTPS
-/// clients need.
+/// rustls client config for the hyper-based MCP transport.
 pub fn client_config() -> ClientConfig {
     ClientConfig::builder()
         .with_root_certificates(root_cert_store())
         .with_no_client_auth()
+}
+
+/// TLS config for the blocking `ureq` clients (telemetry, OAuth): the same
+/// trust policy as [`client_config`] — bundled roots, plus `SSL_CERT_FILE`.
+fn ureq_tls_config() -> ureq::tls::TlsConfig {
+    use ureq::tls::{Certificate, RootCerts, TlsConfig};
+
+    let extras = extra_ca_certificates();
+    let roots = if extras.is_empty() {
+        RootCerts::WebPki
+    } else {
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .map(|der| Certificate::from_der(der.as_ref()).to_owned())
+            .chain(
+                extras
+                    .iter()
+                    .map(|der| Certificate::from_der(der.as_ref()).to_owned()),
+            )
+            .collect::<Vec<_>>()
+            .into()
+    };
+    TlsConfig::builder().root_certs(roots).build()
+}
+
+/// A blocking HTTPS agent with mcp2cli's trust policy. HTTP error statuses
+/// come back as ordinary responses (callers inspect `status()`), so bodies and
+/// `WWW-Authenticate` challenges on 4xx stay readable.
+pub fn http_agent(timeout: Duration, connect_timeout: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .timeout_connect(connect_timeout)
+        .user_agent(format!("mcp2cli/{}", env!("CARGO_PKG_VERSION")))
+        .http_status_as_error(false)
+        .tls_config(ureq_tls_config())
+        .build()
+        .into()
 }
 
 #[cfg(test)]

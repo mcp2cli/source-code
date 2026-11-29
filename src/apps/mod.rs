@@ -28,6 +28,7 @@
 
 pub mod bridge;
 pub mod dynamic;
+pub mod extensions;
 pub mod inventory;
 pub mod manifest;
 
@@ -154,8 +155,8 @@ pub fn default_job_detail_lines(job: &JobRecord) -> Vec<String> {
         ),
     ];
     lines.extend(render_job_result_lines(job.result.as_ref()));
-    lines.push(format!("created: {}", job.created_at.to_rfc3339()));
-    lines.push(format!("updated: {}", job.updated_at.to_rfc3339()));
+    lines.push(format!("created: {}", job.created_at));
+    lines.push(format!("updated: {}", job.updated_at));
     lines
 }
 

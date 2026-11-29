@@ -258,11 +258,20 @@ struct AuthArgs {
 #[derive(Debug, Subcommand)]
 enum AuthCommand {
     /// Authenticate with the server
-    Login,
+    Login(AuthLoginArgs),
     /// Clear stored credentials
     Logout,
     /// Show current authentication state
     Status,
+}
+
+#[derive(Debug, Args)]
+struct AuthLoginArgs {
+    /// Extra OAuth scope(s) to request, on top of the server's default and
+    /// any previously granted scopes (space- or comma-separated; repeatable).
+    /// Use it to answer an `insufficient_scope` step-up challenge.
+    #[arg(long = "scope", value_name = "SCOPE")]
+    scope: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +384,9 @@ enum BridgeDomainCommand {
         name: String,
         arguments: Value,
     },
-    AuthLogin,
+    AuthLogin {
+        scopes: Option<String>,
+    },
     AuthLogout,
     AuthStatus,
     JobsList,
@@ -413,7 +424,7 @@ struct DiscoveryItemsSnapshot {
     items: Vec<Value>,
     cached: bool,
     live_error: Option<String>,
-    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    updated_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,6 +447,7 @@ pub fn supports_root_command(token: &str) -> bool {
         "tool" | "resource" | "prompt" | "auth" | "jobs" | "doctor" | "inspect" | "ls"
         // dynamic runtime commands (require a cached discovery inventory)
         | "ping" | "log" | "complete" | "subscribe" | "unsubscribe" | "get"
+        | "watch" | "skills" | "events"
         // legacy aliases
         | "discover" | "invoke" | "read" | "list"
     )
@@ -484,8 +496,17 @@ fn static_bridge_defines_command(argv: &[OsString], invoked_as: &str) -> bool {
 }
 
 // Built-ins that exist only on the dynamic surface.
-const DYNAMIC_ONLY_COMMANDS: &[&str] =
-    &["ls", "ping", "log", "complete", "subscribe", "unsubscribe"];
+const DYNAMIC_ONLY_COMMANDS: &[&str] = &[
+    "ls",
+    "ping",
+    "log",
+    "complete",
+    "subscribe",
+    "unsubscribe",
+    "watch",
+    "skills",
+    "events",
+];
 
 /// What can be read from `argv` before the command list is known.
 struct ArgvProbe {
@@ -700,7 +721,7 @@ async fn execute_domain_command(
         BridgeDomainCommand::Prompt { name, arguments } => {
             execute_prompt(&context, name, arguments).await?
         }
-        BridgeDomainCommand::AuthLogin => auth_login(&context).await?,
+        BridgeDomainCommand::AuthLogin { scopes } => auth_login(&context, scopes).await?,
         BridgeDomainCommand::AuthLogout => auth_logout(&context).await?,
         BridgeDomainCommand::AuthStatus => auth_status(&context).await?,
         BridgeDomainCommand::JobsList => execute_jobs_list(&context).await?,
@@ -1079,8 +1100,12 @@ fn map_command(command: &BridgeCommand) -> Result<BridgeDomainCommand> {
                 )?,
             }),
         },
-        BridgeCommand::Auth(args) => Ok(match args.command {
-            AuthCommand::Login => BridgeDomainCommand::AuthLogin,
+        BridgeCommand::Auth(args) => Ok(match &args.command {
+            AuthCommand::Login(login) => BridgeDomainCommand::AuthLogin {
+                scopes: crate::auth::challenge::union_scopes(
+                    login.scope.iter().map(|scope| Some(scope.as_str())),
+                ),
+            },
             AuthCommand::Logout => BridgeDomainCommand::AuthLogout,
             AuthCommand::Status => BridgeDomainCommand::AuthStatus,
         }),
@@ -1151,6 +1176,7 @@ async fn execute_discover(
     let result = context
         .perform(McpOperation::Discover {
             category: category.clone(),
+            cursor: None,
         })
         .await;
     match result {
@@ -1158,7 +1184,10 @@ async fn execute_discover(
             message,
             category,
             items,
+            cache,
+            ..
         }) => {
+            let freshness = crate::apps::inventory::freshness(context, cache).await;
             context
                 .services
                 .state_store
@@ -1167,6 +1196,7 @@ async fn execute_discover(
                     &context.config_name,
                     category.clone(),
                     items.clone(),
+                    freshness,
                 )
                 .await?;
             Ok(CommandOutput::new(
@@ -1711,17 +1741,21 @@ async fn execute_inspect(context: &AppContext) -> Result<CommandOutput> {
     ))
 }
 
-async fn auth_login(context: &AppContext) -> Result<CommandOutput> {
+async fn auth_login(context: &AppContext, scopes: Option<String>) -> Result<CommandOutput> {
     if is_demo_config(&context.config) {
         return auth_login_demo(context).await;
     }
 
-    let (token, account, summary, mut lines, details) = if let Some((token, account)) =
+    let (stored, summary, mut lines, details) = if let Some((token, account)) =
         resolve_login_credentials(context)?
     {
+        if scopes.is_some() {
+            return Err(anyhow!(
+                "--scope applies to browser OAuth login only; a supplied bearer token is stored as-is"
+            ));
+        }
         (
-            token,
-            account,
+            StoredToken::bearer(token, account),
             "bearer token stored".to_owned(),
             vec![
                 "status: authenticated".to_owned(),
@@ -1750,43 +1784,74 @@ async fn auth_login(context: &AppContext) -> Result<CommandOutput> {
                 app_id: context.config_name.clone(),
                 message: "open browser to complete OAuth login".to_owned(),
             });
-        let oauth = crate::auth::oauth::login(crate::auth::oauth::OAuthLoginOptions {
+        let previous = context
+            .services
+            .token_store
+            .get(&context.config_name)
+            .await
+            .unwrap_or_default();
+        let mut options = crate::auth::oauth::OAuthLoginOptions::new(
             endpoint,
-            browser_open_command: context.config.auth.browser_open_command.clone(),
-            timeout: Duration::from_secs(
+            oauth_client_name(context),
+            Duration::from_secs(
                 context
                     .timeout_override
                     .unwrap_or(context.config.defaults.timeout_seconds)
                     .max(1),
             ),
-            client_name: oauth_client_name(context),
-        })?;
+        );
+        options.browser_open_command = context.config.auth.browser_open_command.clone();
+        options.auth = context.config.auth.clone();
+        options.registration_store = Some((
+            context.services.token_store.as_ref().clone(),
+            context.config_name.clone(),
+        ));
+        options.extra_scopes = scopes;
+        options.previous = previous;
+        let oauth = tokio::task::spawn_blocking(move || crate::auth::oauth::login(options))
+            .await
+            .map_err(|error| anyhow!("OAuth login task failed: {error}"))??;
         let mut lines = vec![
             "status: authenticated".to_owned(),
             format!("server: {}", context.config.server.display_name),
             format!("issuer: {}", oauth.issuer),
+            format!(
+                "client_registration: {}",
+                oauth.client_registration.replace('_', " ")
+            ),
         ];
+        if let Some(scope) = &oauth.token.scope {
+            lines.push(format!("scope: {}", scope));
+        }
         if let Some(expires_in) = oauth.expires_in {
             lines.push(format!("expires_in: {}s", expires_in));
         }
+        lines.push(format!(
+            "refresh_token: {}",
+            if oauth.token.refresh_token.is_some() {
+                "issued"
+            } else {
+                "not issued"
+            }
+        ));
         (
-            oauth.access_token,
-            oauth.account,
+            oauth.token.clone(),
             "OAuth login completed".to_owned(),
             lines,
             json!({
                 "method": "oauth_authorization_code_pkce",
                 "issuer": oauth.issuer,
                 "expires_in": oauth.expires_in,
+                "expires_at": oauth.token.expires_at,
+                "scope": oauth.token.scope,
+                "client_registration": oauth.client_registration,
+                "client_id": oauth.token.client_id,
+                "refresh_token_issued": oauth.token.refresh_token.is_some(),
             }),
         )
     };
+    let account = stored.account.clone();
 
-    let stored = StoredToken {
-        bearer_token: token,
-        account: account.clone(),
-        updated_at: chrono::Utc::now(),
-    };
     context
         .services
         .token_store
@@ -1903,7 +1968,7 @@ async fn auth_login_demo(context: &AppContext) -> Result<CommandOutput> {
         state: AuthSessionState::Authenticated,
         account: Some(account.clone()),
         server: Some(context.config.server.display_name.clone()),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -1942,7 +2007,7 @@ async fn auth_logout(context: &AppContext) -> Result<CommandOutput> {
         state: AuthSessionState::LoggedOut,
         account: None,
         server: Some(context.config.server.display_name.clone()),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -1966,7 +2031,7 @@ async fn auth_logout_demo(context: &AppContext) -> Result<CommandOutput> {
         state: AuthSessionState::LoggedOut,
         account: None,
         server: Some(context.config.server.display_name.clone()),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -2007,7 +2072,7 @@ async fn auth_status(context: &AppContext) -> Result<CommandOutput> {
         .as_ref()
         .map(|t| t.updated_at)
         .or_else(|| local_auth.as_ref().map(|r| r.updated_at))
-        .unwrap_or_else(chrono::Utc::now);
+        .unwrap_or_else(jiff::Timestamp::now);
 
     let record = AuthSessionRecord {
         config_name: context.config_name.clone(),
@@ -2023,24 +2088,55 @@ async fn auth_status(context: &AppContext) -> Result<CommandOutput> {
         .upsert_auth_session(record.clone())
         .await?;
 
+    let mut lines = vec![
+        format!("state: {}", state.as_str()),
+        format!(
+            "account: {}",
+            account.unwrap_or_else(|| "unknown".to_owned())
+        ),
+        format!("server: {}", context.config.server.display_name),
+        format!("updated: {}", updated_at.to_string()),
+    ];
+    // OAuth refresh material, when the token came from browser login.
+    let oauth = token.as_ref().filter(|t| t.issuer.is_some()).map(|t| {
+        json!({
+            "issuer": t.issuer,
+            "client_id": t.client_id,
+            "scope": t.scope,
+            "expires_at": t.expires_at,
+            "refreshable": crate::auth::token::can_refresh(t),
+        })
+    });
+    if let Some(token) = token.as_ref().filter(|t| t.issuer.is_some()) {
+        if let Some(issuer) = &token.issuer {
+            lines.push(format!("issuer: {}", issuer));
+        }
+        if let Some(scope) = &token.scope {
+            lines.push(format!("scope: {}", scope));
+        }
+        if let Some(expires_at) = token.expires_at {
+            lines.push(format!("expires: {}", expires_at));
+        }
+        lines.push(format!(
+            "refresh: {}",
+            if crate::auth::token::can_refresh(token) {
+                "available"
+            } else {
+                "unavailable (re-run auth login when the token expires)"
+            }
+        ));
+    }
     Ok(CommandOutput::new(
         &context.config_name,
         "auth status",
         format!("bridge auth is {}", state.as_str()),
-        vec![
-            format!("state: {}", state.as_str()),
-            format!(
-                "account: {}",
-                account.unwrap_or_else(|| "unknown".to_owned())
-            ),
-            format!("server: {}", context.config.server.display_name),
-            format!("updated: {}", updated_at.to_rfc3339()),
-        ],
+        lines,
         json!({
             "state": state,
             "account": record.account,
             "server": context.config.server.display_name,
             "updated_at": updated_at,
+            "oauth": oauth,
         }),
     ))
 }
@@ -2067,7 +2163,7 @@ async fn auth_status_demo(context: &AppContext) -> Result<CommandOutput> {
         state: state.clone(),
         account: account.clone(),
         server: Some(context.config.server.display_name.clone()),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -2088,7 +2184,7 @@ async fn auth_status_demo(context: &AppContext) -> Result<CommandOutput> {
                     .unwrap_or_else(|| "unknown".to_owned())
             ),
             format!("server: {}", context.config.server.display_name),
-            format!("updated: {}", reconciled.updated_at.to_rfc3339()),
+            format!("updated: {}", reconciled.updated_at.to_string()),
         ],
         json!({
             "state": reconciled.state,
@@ -2403,6 +2499,7 @@ fn discovery_output_lines(category: &DiscoveryCategory, items: &[Value]) -> Vec<
             .map(|item| {
                 let uri = item
                     .get("uri")
+                    .or_else(|| item.get("uriTemplate"))
                     .and_then(Value::as_str)
                     .unwrap_or("(unknown)");
                 let mime_type = item
@@ -2496,6 +2593,7 @@ async fn fetch_discovery_items_snapshot(
     let result = context
         .perform(McpOperation::Discover {
             category: category.clone(),
+            cursor: None,
         })
         .await;
 
@@ -2503,8 +2601,10 @@ async fn fetch_discovery_items_snapshot(
         Ok(McpOperationResult::Discovery {
             category: response_category,
             items,
+            cache,
             ..
         }) => {
+            let freshness = crate::apps::inventory::freshness(context, cache).await;
             context
                 .services
                 .state_store
@@ -2513,6 +2613,7 @@ async fn fetch_discovery_items_snapshot(
                     &context.config_name,
                     response_category,
                     items.clone(),
+                    freshness,
                 )
                 .await?;
             Ok(DiscoveryItemsSnapshot {
@@ -2682,10 +2783,7 @@ fn stale_discovery_prefix_lines(snapshot: &DiscoveryItemsSnapshot) -> Vec<String
 
     let mut lines = Vec::new();
     if let Some(updated_at) = snapshot.updated_at {
-        lines.push(format!(
-            "source: cached inventory from {}",
-            updated_at.to_rfc3339()
-        ));
+        lines.push(format!("source: cached inventory from {}", updated_at));
     }
     if let Some(live_error) = &snapshot.live_error {
         lines.push(format!("live_error: {}", live_error));
@@ -2716,7 +2814,7 @@ fn cached_discovery_output_from_inventory(
     let mut lines = vec![
         format!(
             "source: cached inventory from {}",
-            inventory.updated_at.to_rfc3339()
+            inventory.updated_at.to_string()
         ),
         format!("live_error: {}", live_error),
     ];
@@ -2788,7 +2886,7 @@ fn validate_cached_capability_support(
 
     Err(anyhow!(
         "cached negotiated capability view from {} shows server '{}' does not advertise {} support required for '{}'; refresh the cache with '{}' after reconnecting if server capabilities changed",
-        view.updated_at.to_rfc3339(),
+        view.updated_at,
         view.server_info
             .as_ref()
             .map(|value| value.name.as_str())
@@ -2857,7 +2955,7 @@ fn command_summary(command: &BridgeDomainCommand) -> &'static str {
         BridgeDomainCommand::Read { .. } => "read",
         BridgeDomainCommand::List { .. } => "list",
         BridgeDomainCommand::Prompt { .. } => "prompt",
-        BridgeDomainCommand::AuthLogin => "auth login",
+        BridgeDomainCommand::AuthLogin { .. } => "auth login",
         BridgeDomainCommand::AuthLogout => "auth logout",
         BridgeDomainCommand::AuthStatus => "auth status",
         BridgeDomainCommand::JobsList => "jobs list",
@@ -3098,7 +3196,7 @@ fn parse_scalar_value(value: &str) -> Value {
 mod tests {
     use super::*;
     use crate::mcp::protocol::{PeerInfo, ServerCapabilities};
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn negotiated_view(capabilities: ServerCapabilities) -> NegotiatedCapabilityView {
         NegotiatedCapabilityView {
@@ -3110,9 +3208,10 @@ mod tests {
             server_info: Some(PeerInfo {
                 name: "cached-server".to_owned(),
                 version: "1.0.0".to_owned(),
+                title: None,
             }),
             server_capabilities: capabilities,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -3402,7 +3501,8 @@ mod tests {
             resources: None,
             resource_templates: None,
             prompts: Some(vec![json!({ "name": "simple-prompt" })]),
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         let error = validate_cached_inventory_support(
@@ -3436,7 +3536,8 @@ mod tests {
             resources: Some(vec![json!({ "uri": "demo://resource/file.md" })]),
             resource_templates: None,
             prompts: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         let result = validate_cached_inventory_support(
@@ -3584,7 +3685,8 @@ mod tests {
             })]),
             resource_templates: None,
             prompts: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         let output = cached_discovery_output_from_inventory(
@@ -3623,7 +3725,8 @@ mod tests {
             resources: None,
             resource_templates: None,
             prompts: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         let output = cached_discovery_output_from_inventory(

@@ -2,7 +2,7 @@
   "name": "mcp2cli-workspace",
   "version": "0.1.10",
   "private": true,
-  "description": "Monorepo root for mcp2cli — the Rust CLI lives in the repo root, the Astro docs site lives in site/.",
+  "description": "Monorepo root for mcp2cli \u2014 the Rust CLI lives in the repo root, the Astro docs site lives in site/.",
   "packageManager": "pnpm@9.12.3",
   "scripts": {
     "release": "nx release",
@@ -11,10 +11,16 @@
     "release:changelog": "nx release changelog"
   },
   "devDependencies": {
-    "@nx/js": "^22.6.5",
-    "nx": "^22.6.5"
+    "@nx/js": "^24.1.0",
+    "nx": "^24.1.0"
   },
   "workspaces": [
     "site"
-  ]
+  ],
+  "pnpm": {
+    "overrides": {
+      "esbuild": "^0.28.1",
+      "postcss-selector-parser": "^6.1.5"
+    }
+  }
 }

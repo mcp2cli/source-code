@@ -306,7 +306,23 @@ email subscribe URI                # subscribe to resource changes
 email unsubscribe URI              # unsubscribe
 email log LEVEL                    # set server log level (debug|info|warn|error)
 email complete REF NAME ARG        # tab-completion from server
+email watch --resource URI         # keep a subscriptions/listen stream open (NDJSON)
+email watch --tools --limit 1      # wait for the next tool-list change
 ```
+
+### MCP extensions (2026-07-28 servers)
+
+```bash
+email skills list                            # Agent Skills the server publishes
+email skills read NAME [--file PATH]         # SKILL.md or a file, digest-verified
+email skills pull NAME --out DIR             # download every file, verified
+email events list                            # event types + delivery modes
+email events poll NAME --arg k=v [--watch]   # poll (NDJSON with --watch)
+email events stream NAME --limit 10          # push stream
+email events subscribe NAME --callback-url https://…   # webhook (prints whsec_ secret)
+```
+
+Trace context: `TRACEPARENT`/`TRACESTATE`/`BAGGAGE` are forwarded into request `_meta`.
 
 ---
 

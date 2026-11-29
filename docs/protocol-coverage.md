@@ -3,7 +3,9 @@
 **mcp2cli** implements two revisions of the [Model Context Protocol](https://modelcontextprotocol.io/) end-to-end:
 
 - **[MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25)** — the *legacy* (session-oriented) revision: `initialize` handshake, `Mcp-Session-Id` on HTTP, server-initiated JSON-RPC requests.
-- **[MCP 2026-07-28](https://modelcontextprotocol.io/specification/draft)** — the *modern* (stateless) revision introduced by the 2026-07-28 release candidate: no handshake, per-request `_meta` metadata, `server/discover`, Multi Round-Trip Requests (MRTR), `subscriptions/listen`, and tasks as an official extension.
+- **[MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)** — the *modern* (stateless) revision, stable since 2026-07-28: no handshake, per-request `_meta` metadata, `server/discover`, Multi Round-Trip Requests (MRTR), `subscriptions/listen`, cache hints, and tasks as an official extension. mcp2cli tracks the **final** revision (not the May 2026 release candidate) — see [RC → final changes](#rc--final-changes).
+
+On top of the core revision, mcp2cli implements the official **Tasks**, **Skills** and **Events** extensions, and every client-affecting SEP that is Final or Accepted — see the [SEP coverage matrix](#sep-coverage-matrix).
 
 This page is the canonical reference for **what is supported in each revision, how it surfaces on the CLI, and where the implementation lives in source**.
 
@@ -26,7 +28,11 @@ This page is the canonical reference for **what is supported in each revision, h
   - [List-changed](#list-changed)
   - [Resource updates](#resource-updates)
 - [Tasks (long-running operations)](#tasks-long-running-operations)
+- [Extensions: Skills, Events, and others](#extensions-skills-events-and-others)
+- [Request metadata: trace context and language](#request-metadata-trace-context-and-language)
 - [Transports](#transports)
+- [RC → final changes](#rc--final-changes)
+- [SEP coverage matrix](#sep-coverage-matrix)
 - [Known gaps](#known-gaps)
 
 ---
@@ -112,10 +118,15 @@ email inspect             # full capability dump for the active config
 | `resources/list` | client → server | **Supported** | **Supported** |
 | `resources/templates/list` | client → server | **Supported** | **Supported** |
 | `prompts/list` | client → server | **Supported** | **Supported** |
-| `notifications/*/list_changed` | server → client | **Supported** — invalidates cache | Delivered via [`subscriptions/listen`](#resource-updates) only |
-| `ttlMs` / `cacheScope` on list results | server → client | — | **Passed through** — surfaced in `--json` output |
+| `notifications/*/list_changed` | server → client | **Supported** — invalidates cache | Delivered via [`subscriptions/listen`](#resource-updates) only — `watch` holds the stream open |
+| `nextCursor` pagination | both | **Supported** — every page followed | **Supported** — every page followed |
+| `ttlMs` / `cacheScope` on list results | server → client | — | **Honored** — drive cache expiry (SEP-2549) |
 
-**What mcp2cli does.** `ls` issues the four `*/list` requests and persists the merged inventory to the state store as a [`DiscoveryInventoryView`]. Subsequent commands read from the cache rather than re-querying on every invocation. On legacy servers, inbound `list_changed` notifications write a stale marker file; the next `ls` refreshes the cache. Modern servers attach `ttlMs`/`cacheScope` freshness hints (SEP-2549), which mcp2cli passes through in structured output.
+**What mcp2cli does.** `ls` issues the four `*/list` requests and persists the merged inventory to the state store as a [`DiscoveryInventoryView`]. Subsequent commands read from the cache rather than re-querying on every invocation. On legacy servers, inbound `list_changed` notifications write a stale marker file; the next `ls` refreshes the cache.
+
+- **Pagination.** Every list follows `nextCursor` until the server stops returning one. Cursors are opaque — an empty string is a valid cursor, only an absent/`null` `nextCursor` ends the list. A repeated cursor or more than 100 pages stops the walk with a warning instead of looping.
+- **Resource templates.** Resource discovery also calls `resources/templates/list`, so parameterised resources become typed commands even when a server does not embed templates in `resources/list`.
+- **Cache hints (SEP-2549).** On modern servers the `ttlMs`/`cacheScope` of every page are merged (shortest TTL wins, any `private` page makes the list private) and stored per category. Before running a command, a list whose TTL has passed — or a `private` list fetched with a different credential — is re-fetched; if that refresh fails the stale list is still served, as the spec allows. Absent or negative `ttlMs` means "immediately stale". An explicit `discovery.ttl_seconds` overrides the server's hints, and `discovery.server_ttl: false` turns them off.
 
 On MCP 2026-07-28 over Streamable HTTP, tools whose `x-mcp-header` annotations are invalid (SEP-2243) are **excluded from discovery** with a logged warning, as the spec requires.
 
@@ -128,7 +139,7 @@ email ls                         # populate / refresh the cache
 email ls --tools                 # filter by primitive
 ```
 
-**Source.** [`src/mcp/protocol.rs`](../src/mcp/protocol.rs) — `discover_method_name`. Cache: [`src/runtime/state.rs`](../src/runtime/state.rs). Header-annotation validation: [`src/mcp/client.rs`](../src/mcp/client.rs) — `reject_invalid_header_tools`.
+**Source.** [`src/mcp/protocol.rs`](../src/mcp/protocol.rs) — `discover_method_name`, `CacheHints`. Pagination: [`src/mcp/client.rs`](../src/mcp/client.rs) — `perform_paginated`. Cache and freshness: [`src/runtime/state.rs`](../src/runtime/state.rs) — `CategoryFreshness`; [`src/apps/inventory.rs`](../src/apps/inventory.rs). Header-annotation validation: [`src/mcp/client.rs`](../src/mcp/client.rs) — `reject_invalid_header_tools`.
 
 ---
 
@@ -174,7 +185,7 @@ mcp2cli invoke slow-job --background          # returns job id; see `jobs`
 Subscriptions differ per revision:
 
 - **2025-11-25** — `subscribe <URI>` sends `resources/subscribe`; updates flow through the event broker to stderr, webhooks, Unix sockets, or SSE endpoints, depending on [event sink configuration](features/event-system.md).
-- **2026-07-28** — subscriptions last only while a `subscriptions/listen` stream stays open. `subscribe <URI>` opens the stream with `notifications.resourceSubscriptions: [<URI>]`, waits for `notifications/subscriptions/acknowledged`, reports it, and releases the stream (which is the protocol's cancellation signal). `unsubscribe` resolves locally — there is nothing to send.
+- **2026-07-28** — subscriptions last only while a `subscriptions/listen` stream stays open. `subscribe <URI>` opens the stream with `notifications.resourceSubscriptions: [<URI>]`, waits for `notifications/subscriptions/acknowledged`, reports it, and releases the stream (which is the protocol's cancellation signal). `unsubscribe` resolves locally — there is nothing to send. To *keep* receiving updates, `watch --resource <URI>` holds the stream open and prints each `notifications/resources/updated` as NDJSON (also `--tools`, `--prompts`, `--resources`, `--task <id>`, `--events`).
 
 **CLI surface.**
 
@@ -247,6 +258,11 @@ MCP is bidirectional, but the mechanics changed between revisions:
 Either way, the same terminal-first handlers answer the requests, so the
 user experience is identical across revisions.
 
+A server request that arrives *outside* an MRTR result on a 2026-07-28
+session (for example a stray `elicitation/create` written to stdout) is
+not associated with any client request (SEP-2260). mcp2cli never prompts
+the user for it and answers `-32602`.
+
 ### Multi Round-Trip Requests (2026-07-28)
 
 | Piece | mcp2cli |
@@ -265,6 +281,7 @@ user experience is identical across revisions.
 |---|---|---|---|
 | `elicitation/create` | server → client | **Supported** — form + URL modes | **Supported** — embedded in MRTR `inputRequests` |
 | `notifications/elicitation/complete` | server → client | **Supported** | *Removed by spec* (the retry carries the outcome) |
+| URL-mode `elicitationId` | server → client | Used for correlation | *Removed by spec* — servers correlate through `requestState`; not required |
 
 Servers request structured input from the user mid-operation — e.g. a destructive action that wants confirmation or a missing parameter. mcp2cli renders:
 
@@ -342,10 +359,10 @@ email log warning   # back off
 
 | Mechanism | Direction | 2025-11-25 | 2026-07-28 |
 |---|---|---|---|
-| `notifications/cancelled` | bidirectional | **Supported** | **Supported** on stdio (client → server only) |
-| Closing the response stream (HTTP) | client → server | — | **Supported** — the transport-level disconnect is the cancel signal |
+| `notifications/cancelled` | bidirectional | **Supported** | **Supported** on stdio (client → server; server → client only to end a `subscriptions/listen` / `events/stream` stream) |
+| Closing the response stream (HTTP) | client → server | — | **Supported** — the transport-level disconnect is the cancel signal; no notification is sent over HTTP |
 
-Pressing Ctrl+C during a pending request sends `notifications/cancelled` (stdio) or closes the response stream (modern HTTP). Incoming cancels are accepted and surfaced as a runtime event; no state is corrupted if a cancel arrives after the response.
+Pressing Ctrl+C during a pending request sends `notifications/cancelled` (stdio) or closes the response stream (modern HTTP — the client sends no notifications over HTTP in 2026-07-28). Incoming cancels are accepted and surfaced as a runtime event; no state is corrupted if a cancel arrives after the response.
 
 **Source.** [`src/mcp/handler.rs`](../src/mcp/handler.rs), [`src/mcp/client.rs`](../src/mcp/client.rs) — `cancel_request`.
 
@@ -383,6 +400,8 @@ Emitted as a `RuntimeEvent` for every configured sink. On stdio, modern notifica
 | `tasks/result` | client → server | **Supported** (blocking) | *Removed by spec* — mapped to `tasks/get` |
 | `tasks/update` | client → server | — | **Supported** — answers `input_required` task states |
 | `tasks/cancel` | client → server | **Supported** | **Supported** (cooperative) |
+| `notifications/tasks` | server → client | `notifications/tasks/status` | **Supported** — full `DetailedTask`; `watch --task <id>` subscribes via `taskIds` |
+| `Mcp-Name` routing header | client → server | — | **Supported** — `params.taskId` on `tasks/get|update|cancel` |
 | `tasks/list` | client → server | not used | *Removed by spec* |
 
 **What mcp2cli does.** Passing `--background` on an invocation returns immediately with a job id; mcp2cli persists a [`JobRecord`](../src/runtime/state.rs) and later invocations use `jobs` to poll, wait, cancel, or stream updates — even across separate process invocations because the record lives on disk.
@@ -407,6 +426,68 @@ See [`docs/features/background-jobs.md`](features/background-jobs.md).
 
 ---
 
+## Extensions: Skills, Events, and others
+
+Extensions are negotiated through `capabilities.extensions`: mcp2cli
+declares the ones it implements per request (`io.modelcontextprotocol/tasks`,
+`io.modelcontextprotocol/events`) and only calls an extension's methods after
+the server declares it in `server/discover`. All of them require an MCP
+2026-07-28 server; against a legacy server the commands explain why they
+are unavailable. See [`docs/features/mcp-extensions.md`](features/mcp-extensions.md)
+for usage.
+
+| Extension | Identifier | mcp2cli |
+|---|---|---|
+| Tasks (SEP-2663) | `io.modelcontextprotocol/tasks` | **Supported** — see [Tasks](#tasks-long-running-operations) |
+| Skills (SEP-2640) | `io.modelcontextprotocol/skills` | **Supported** — `skills list`, `show`, `read`, `pull`, `ls-dir` |
+| Events (SEP-3415) | `io.modelcontextprotocol/events` | **Supported** — `events list`, `poll`, `stream`, `subscribe`, `unsubscribe`; `watch --events` |
+| OAuth client credentials (SEP-1046) | `io.modelcontextprotocol/oauth-client-credentials` | Not implemented (machine-to-machine; see [Known gaps](#known-gaps)) |
+| Enterprise-managed authorization (SEP-990) | `io.modelcontextprotocol/enterprise-managed-authorization` | Not implemented |
+| MCP Apps (SEP-1865) | `io.modelcontextprotocol/ui` | Not declared — a terminal cannot host the sandboxed HTML views; servers fall back to text |
+| Server Cards (SEP-2127) | — (static document) | Not used — mcp2cli connects to a configured endpoint |
+
+**Skills.** Every file fetched for a skill is checked against the manifest's
+`size` and SHA-256 `digest`, and a `SKILL.md`'s YAML frontmatter must equal the
+entry's `frontmatter`; any mismatch refuses the content. Only files listed in the
+held manifest are read, relative references resolve against the skill root,
+skills over the 512-file / 16 MiB limits are declined with an explanation,
+`"dynamic"` skills need `--allow-dynamic`, duplicate names are never resolved
+silently, and `pull` writes under `<out>/<config>/…` so the originating server
+is always recoverable from the path. `resources/directory/read` is only called
+when the server declares `directoryRead: true`.
+
+**Events.** All three delivery modes are covered: `events poll` (single poll,
+or `--watch` honouring `nextPollMs`, draining `hasMore` immediately, with a
+1000 ms floor), `events stream` (a long-lived `events/stream`, events printed as
+NDJSON; `notifications/events/active|error|terminated|heartbeat` handled), and
+webhooks (`events subscribe|unsubscribe`, with a generated Standard Webhooks
+`whsec_` secret). Event types whose `x-mcp-header` annotations are invalid are
+excluded from `events list`; annotated arguments are mirrored as `Mcp-Param-*`
+headers and `Mcp-Name` carries the event name. The Events error codes
+(`-32023`…`-32027`) are explained in error messages.
+
+**Source.** [`src/apps/extensions.rs`](../src/apps/extensions.rs). Streams: [`src/mcp/client.rs`](../src/mcp/client.rs) — `McpClient::stream_request`.
+
+---
+
+## Request metadata: trace context and language
+
+| `_meta` key | SEP | mcp2cli |
+|---|---|---|
+| `traceparent`, `tracestate`, `baggage` | SEP-414 (Final) | **Supported** — copied from the `TRACEPARENT` / `TRACESTATE` / `BAGGAGE` environment variables (the OpenTelemetry env carrier) into every request, both eras; malformed values are dropped |
+| `io.modelcontextprotocol/acceptLanguage` | SEP-2792 (Accepted) | **Supported** — set `server.accept_language` (Accept-Language syntax); never inferred from the locale |
+| `io.modelcontextprotocol/logLevel` | SEP-2575 | **Supported** — see [Logging](#logging) |
+
+A CLI run inside a traced pipeline (CI job, agent harness) therefore joins the caller's trace without extra flags:
+
+```bash
+TRACEPARENT=00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01 email send --to …
+```
+
+**Source.** [`src/mcp/protocol.rs`](../src/mcp/protocol.rs) — `trace_context_from_env`, `ProtocolEngine::with_accept_language`.
+
+---
+
 ## Transports
 
 mcp2cli speaks four transports, all behind the single [`McpClient`](../src/mcp/client.rs) trait. Transport selection comes from the active config (`server.transport`) or CLI flags (`--url`, `--stdio`).
@@ -428,7 +509,8 @@ Streamable HTTP behavior per revision:
 | Server-initiated messages | JSON-RPC requests on SSE streams | *Removed* — MRTR interim results instead |
 | Long-lived notifications | HTTP GET stream (not used by mcp2cli) | `subscriptions/listen` POST response stream |
 | SSE resumability (`Last-Event-ID`) | Spec-optional (not used by mcp2cli) | *Removed* — broken streams are re-issued as new requests |
-| Protocol errors | HTTP status only | HTTP `4xx` **with** JSON-RPC error bodies (`-32020`…`-32022`) surfaced as JSON-RPC errors |
+| Protocol errors | HTTP status only | HTTP `4xx` **with** JSON-RPC error bodies (`-32020`…`-32022`) surfaced as JSON-RPC errors; on `HeaderMismatch` the tool definition is re-read and the call retried once |
+| Long-lived streams | — | `subscriptions/listen` (`watch`) and `events/stream` read incrementally; SSE comment keep-alives ignored |
 
 The demo backend (`--url demo.invalid/mcp`) is a file-backed client used for offline onboarding and tests; it is not a real MCP transport.
 
@@ -436,13 +518,76 @@ See [`docs/features/transports.md`](features/transports.md) and [`docs/features/
 
 ---
 
+## RC → final changes
+
+mcp2cli first implemented 2026-07-28 against the May 2026 release candidate. The final revision changed several wire details; all are handled:
+
+| Change in the final revision | mcp2cli |
+|---|---|
+| Error codes renumbered: `HeaderMismatch` -32020, `MissingRequiredClientCapability` -32021, `UnsupportedProtocolVersion` -32022 | Uses the final codes; the pre-RC `-32004` is still recognised during era detection |
+| `DiscoverResult.serverInfo` removed — identity moves to result `_meta["io.modelcontextprotocol/serverInfo"]` | Read from `_meta`; RC-era top-level field still accepted |
+| `DiscoverResult` is a `CacheableResult` (`ttlMs`, `cacheScope`) | Parsed |
+| `clientInfo` optional (SHOULD) | Always sent |
+| `subscriptions/listen` has a graceful-close result; servers end stdio streams with `notifications/cancelled` | Both handled |
+| `notifications/elicitation/complete` and URL-mode `elicitationId` removed | Not required |
+| `notifications/cancelled.requestId` required; clients send no notifications over HTTP | Enforced |
+| JSON-RPC error responses may omit `id` | Accepted |
+| SSE resumability (`Last-Event-ID`) removed | Never used |
+| `resultType` is `"input_required"` (the RC blog said `"inputRequired"`) | Uses `"input_required"` |
+
+---
+
+## SEP coverage matrix
+
+Client-affecting SEPs with status **Final** or **Accepted** (from the [SEP index](https://modelcontextprotocol.io/seps)). Process and governance SEPs are omitted.
+
+| SEP | Title | Status | mcp2cli |
+|---|---|---|---|
+| 2575 | Make MCP stateless (`server/discover`, per-request `_meta`) | Final | Supported |
+| 2567 | Sessionless MCP via explicit state handles | Final | Supported (no `Mcp-Session-Id` on modern servers) |
+| 2322 | Multi Round-Trip Requests | Final | Supported |
+| 2260 | Server requests must be associated with a client request | Final | Supported (unassociated requests rejected with -32602) |
+| 2243 | HTTP header standardization (`Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`) | Final | Supported, incl. extension methods and HeaderMismatch retry |
+| 2549 | TTL / cache scope for list results | Final | Supported (drives cache expiry) |
+| 2577 | Deprecate roots, sampling, logging | Final | Features kept working while deprecated |
+| 2663 | Tasks extension | Final | Supported |
+| 2164 | Resource-not-found is -32602 | Final | Supported (-32002 still understood) |
+| 2106 | JSON Schema 2020-12 for tool schemas; any `structuredContent` | Final | Supported (schemas passed through) |
+| 2133 | Extensions (`capabilities.extensions`) | Final | Supported |
+| 414 | OpenTelemetry trace context in `_meta` | Final | Supported |
+| 2640 | Skills extension | Final | Supported |
+| 3415 | Events extension | Final | Supported |
+| 2468 | `iss` in authorization responses | Final | Supported |
+| 837 | `application_type` in dynamic client registration | Final | Supported (`native`) |
+| 2352 | Credentials bound to the authorization server | Final | Supported |
+| 2350 | Client-side scope accumulation on step-up | Final | Supported |
+| 2351 | RFC 8414 well-known suffix | Final | Supported |
+| 2207 | Refresh-token guidance | Final | Supported |
+| 991 | Client ID Metadata Documents | Final | Supported (`auth.client_metadata_url`) |
+| 985 | Protected Resource Metadata (RFC 9728) | Final | Supported |
+| 835 | Default scopes and scope challenges | Final | Supported |
+| 1036 | URL-mode elicitation | Final | Supported |
+| 1330 / 1034 | Elicitation enum schemas and defaults | Final | Supported |
+| 1577 | Sampling with tools | Final | Not declared (`sampling.tools` is not advertised; human-in-the-loop sampling only) |
+| 1686 | Tasks (2025-11-25 experimental core) | Final | Supported on legacy servers |
+| 973 / 986 | Icons, tool-name format | Final | Supported (passed through) |
+| 1303 | Input validation errors as tool errors | Final | Server-side; `isError` results are shown as tool errors |
+| 1699 | SSE polling via server disconnect | Final | Obsolete in 2026-07-28 (resumability removed) |
+| 1046 | OAuth client credentials (extension) | Final | Not implemented |
+| 990 | Enterprise-managed authorization (extension) | Final | Not implemented |
+| 1865 | MCP Apps (extension) | Final | Not applicable to a terminal client |
+| 2127 | Server Cards (extension) | Final | Not used |
+| 2792 | Per-request language preference | Accepted | Supported (`server.accept_language`) |
+
+---
+
 ## Known gaps
 
-- **Pagination cursors.** Spec-defined `nextCursor` on `*/list` responses is not yet consumed — mcp2cli issues a single `list` request per primitive and treats the first page as the full inventory. Will matter for servers with very large tool/resource catalogs.
-- **Authorization (OAuth 2.1) flows.** `auth login` supports bearer-token capture plus authorization-code + PKCE with dynamic client registration for streamable-HTTP servers, including RFC 9207 `iss` validation on the callback. Remaining gaps include Client ID Metadata Documents, pre-registered client config, refresh-token rotation, and runtime step-up authorization — see [`docs/features/authentication.md`](features/authentication.md) for the current matrix.
+- **Authorization (OAuth 2.1) flows.** `auth login` implements MCP 2026-07-28 authorization for streamable-HTTP servers (pre-registered clients, Client ID Metadata Documents, DCR, issuer-bound credentials, RFC 9207 `iss` checks, refresh tokens, and `insufficient_scope` step-up). Remaining gaps are `private_key_jwt` client authentication and the `client_credentials` grant — see [`docs/features/authentication.md`](features/authentication.md) for the current matrix.
 - **Multi-root `notifications/roots/list_changed` debouncing.** Clients may spam the server if root config is hot-reloaded in a tight loop; there is no built-in debounce window.
-- **Long-lived `subscriptions/listen` watching.** The one-shot CLI verifies subscriptions (open → ack → release); holding a listen stream open for continuous updates is a natural fit for `mcp2cli daemon` and is not implemented yet.
-- **`ttlMs`-driven cache expiry.** Modern freshness hints are passed through in output but do not yet expire the discovery cache automatically.
-- **Trace context propagation.** OpenTelemetry `traceparent`/`tracestate` `_meta` conventions (SEP-414) are not emitted.
+- **Long-lived streams.** `watch` and `events stream` need a direct connection; while `mcp2cli daemon` serves a config they report that instead of streaming through it. They send the current bearer token but do not run the 401 refresh / 403 step-up recovery that ordinary requests get. Trace context is read from the CLI's environment, so daemon-routed requests carry the daemon's (usually none).
+- **Protected-resource `resource` check.** The `resource` field of Protected Resource Metadata is not yet compared against the endpoint (RFC 9728 §3.3).
+- **Auth extensions.** The OAuth client-credentials (SEP-1046) and enterprise-managed authorization (SEP-990) extensions, and `private_key_jwt` client authentication, are not implemented.
+- **MCP Apps.** `io.modelcontextprotocol/ui` is not declared, so servers fall back to plain tool results; app-only tools (`_meta.ui.visibility: ["app"]`) are still listed as ordinary commands.
 
 Found a gap not listed here? File an issue — the intent is to track spec coverage accurately.

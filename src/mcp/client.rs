@@ -73,14 +73,15 @@ use crate::{
         TransportKind,
     },
     mcp::protocol::{
-        DEFAULT_MCP_PROTOCOL_VERSION, InitializeResult, JsonRpcError, JsonRpcId,
-        JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, MCP_PROTOCOL_VERSION_LEGACY,
-        META_SUBSCRIPTION_ID, McpClientSession, ModernResultKind, ProbeOutcome, ProtocolEngine,
-        ProtocolEra, VersionPolicy, attach_input_responses, classify_probe_response,
-        is_modern_protocol_error, modern_offline_result, modern_result_kind, parse_input_required,
-        parse_modern_task, select_modern_version,
+        CacheHints, DEFAULT_MCP_PROTOCOL_VERSION, ERROR_HEADER_MISMATCH, InitializeResult,
+        JsonRpcError, JsonRpcId, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
+        MCP_PROTOCOL_VERSION_LEGACY, META_SUBSCRIPTION_ID, McpClientSession, McpRpcError,
+        ModernResultKind, ProbeOutcome, ProtocolEngine, ProtocolEra, VersionPolicy,
+        attach_input_responses, classify_probe_response, is_modern_protocol_error,
+        modern_offline_result, modern_result_kind, parse_input_required, parse_modern_task,
+        rpc_error_code, select_modern_version, unassociated_server_request_error,
     },
-    runtime::{EventBroker, RuntimeEvent, StateStore, TokenStore},
+    runtime::{EventBroker, RuntimeEvent, StateStore},
 };
 
 /// How long the stdio `server/discover` era probe may wait before the
@@ -91,6 +92,8 @@ const STDIO_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// MRTR guard: maximum `input_required` → retry round trips for one
 /// logical operation before giving up.
 const MAX_MRTR_ROUNDS: usize = 8;
+/// Upper bound on pages followed for one paginated list (matches rmcp).
+const MAX_LIST_PAGES: usize = 100;
 
 /// Tasks-extension polling bounds (`pollIntervalMs` is clamped into
 /// this range; the outer operation timeout still governs the total wait).
@@ -120,12 +123,114 @@ pub trait McpClient: Send + Sync {
         Ok(()) // default no-op for transports that don't support it
     }
 
+    /// Open a long-lived MCP 2026-07-28 stream request — `events/stream`
+    /// (Events extension) or `subscriptions/listen` — and hand every
+    /// notification tagged with its subscription id to `on_message` until it
+    /// returns `false` or the server ends the stream. Returning `false`
+    /// cancels the stream (closing it on HTTP, `notifications/cancelled` on
+    /// stdio). Yields the server's final result, if it sent one.
+    async fn stream_request(
+        &self,
+        app_id: &str,
+        request: StreamRequest,
+        events: &EventBroker,
+        on_message: &mut StreamSink<'_>,
+    ) -> Result<Option<Value>> {
+        let _ = (app_id, events, on_message);
+        Err(anyhow!(
+            "{} needs a direct stdio or Streamable HTTP connection to an MCP 2026-07-28 server",
+            request.method
+        ))
+    }
+
     /// Whether this invocation was routed through a running `mcp2cli
     /// daemon` (a warm, already-negotiated connection) rather than
     /// connecting fresh. Used only for the coarse `daemon_active`
     /// telemetry dimension — never anything identifying the daemon.
     fn is_daemon(&self) -> bool {
         false
+    }
+}
+
+/// A long-lived stream request for [`McpClient::stream_request`].
+#[derive(Debug, Clone)]
+pub struct StreamRequest {
+    pub method: String,
+    pub params: Value,
+    /// Schema whose `x-mcp-header` annotations mirror `params.arguments`
+    /// into `Mcp-Param-*` headers.
+    pub header_schema: Option<Value>,
+}
+
+/// Receives `(method, params)` for each stream notification; return `false`
+/// to close the stream.
+pub type StreamSink<'a> = dyn for<'m, 'p> FnMut(&'m str, &'p Value) -> bool + Send + 'a;
+
+/// What one stream message means for the stream's lifetime.
+enum StreamStep {
+    Continue,
+    Stop,
+    Finished(Option<Value>),
+}
+
+/// Route one JSON-RPC message from a stream: notifications for this
+/// subscription go to `on_message`; the response to `request_id` ends the
+/// stream (an error response becomes an error); a server
+/// `notifications/cancelled` for the request (stdio) ends it too.
+fn route_stream_message(
+    value: Value,
+    request_id: u64,
+    method_name: &str,
+    handler: &OperationMessageHandler,
+    on_message: &mut StreamSink<'_>,
+) -> Result<StreamStep> {
+    let expected = JsonRpcId::Number(request_id);
+    if let Some(method) = value.get("method").and_then(Value::as_str) {
+        if value.get("id").is_some() {
+            // Server requests are never valid on a modern stream.
+            return Ok(StreamStep::Continue);
+        }
+        let params = value.get("params").cloned().unwrap_or(Value::Null);
+        if method == "notifications/cancelled" {
+            let target: JsonRpcId = params
+                .get("requestId")
+                .cloned()
+                .and_then(|id| serde_json::from_value(id).ok())
+                .unwrap_or_default();
+            if target.matches(&expected) {
+                return Ok(StreamStep::Finished(None));
+            }
+            return Ok(StreamStep::Continue);
+        }
+        let subscription: Option<JsonRpcId> = params
+            .get("_meta")
+            .and_then(|meta| meta.get(META_SUBSCRIPTION_ID))
+            .cloned()
+            .and_then(|id| serde_json::from_value(id).ok());
+        match subscription {
+            Some(id) if id.matches(&expected) => {
+                handler.handle_notification(method, Some(&params));
+                if on_message(method, &params) {
+                    Ok(StreamStep::Continue)
+                } else {
+                    Ok(StreamStep::Stop)
+                }
+            }
+            // Untagged or foreign notifications (progress, other streams).
+            _ => Ok(StreamStep::Continue),
+        }
+    } else {
+        let response: JsonRpcResponse = match serde_json::from_value(value) {
+            Ok(response) => response,
+            Err(_) => return Ok(StreamStep::Continue),
+        };
+        if !response.id.matches(&expected) && !response.id.is_null() {
+            return Ok(StreamStep::Continue);
+        }
+        if let Some(error) = &response.error {
+            return Err(McpRpcError::from_error(Some(method_name), error).into());
+        }
+        Ok(StreamStep::Finished(response.result))
     }
 }
 
@@ -139,24 +244,207 @@ pub async fn perform_with_timeout(
     inventory_stale_path: Option<&std::path::PathBuf>,
     timeout_seconds: u64,
 ) -> Result<McpOperationResult> {
+    let work = perform_paginated(client, app_id, operation, events, inventory_stale_path);
     if timeout_seconds == 0 {
-        return client
-            .perform(app_id, operation, events, inventory_stale_path)
-            .await;
+        return work.await;
     }
     let timeout_duration = Duration::from_secs(timeout_seconds);
-    match tokio::time::timeout(
-        timeout_duration,
-        client.perform(app_id, operation, events, inventory_stale_path),
-    )
-    .await
-    {
+    match tokio::time::timeout(timeout_duration, work).await {
         Ok(result) => result,
         Err(_) => Err(anyhow!(
             "operation timed out after {} seconds (configure with defaults.timeout_seconds or --timeout)",
             timeout_seconds
         )),
     }
+}
+
+/// Perform an operation, following `nextCursor` pagination for list
+/// operations until the server stops returning one (bounded by
+/// [`MAX_LIST_PAGES`]), merging items and SEP-2549 cache hints across pages.
+/// Resource discovery also lists resource templates
+/// (`resources/templates/list`), so parameterised resources surface even
+/// when a server does not embed them in `resources/list`.
+pub async fn perform_paginated(
+    client: &dyn McpClient,
+    app_id: &str,
+    operation: McpOperation,
+    events: &EventBroker,
+    inventory_stale_path: Option<&std::path::PathBuf>,
+) -> Result<McpOperationResult> {
+    let lists_resources = matches!(
+        operation,
+        McpOperation::Discover {
+            category: DiscoveryCategory::Resources,
+            cursor: None,
+        }
+    );
+    let first = collect_pages(client, app_id, operation, events, inventory_stale_path).await?;
+    if !lists_resources {
+        return Ok(first);
+    }
+    let McpOperationResult::Discovery {
+        message,
+        category,
+        mut items,
+        next_cursor,
+        mut cache,
+    } = first
+    else {
+        return Ok(first);
+    };
+    // Templates are optional: a server without them answers -32601 (or an
+    // empty list); either way the resources already listed stand.
+    match collect_pages(
+        client,
+        app_id,
+        McpOperation::DiscoverResourceTemplates { cursor: None },
+        events,
+        inventory_stale_path,
+    )
+    .await
+    {
+        Ok(McpOperationResult::Discovery {
+            items: templates,
+            cache: template_cache,
+            ..
+        }) => {
+            for template in templates {
+                let uri_template = template.get("uriTemplate");
+                let duplicate = uri_template.is_some()
+                    && items
+                        .iter()
+                        .any(|item| item.get("uriTemplate") == uri_template);
+                if !duplicate {
+                    items.push(template);
+                }
+            }
+            cache = merge_cache(cache, template_cache);
+        }
+        Ok(_) => {}
+        Err(error) => tracing::debug!("resources/templates/list unavailable: {:#}", error),
+    }
+    Ok(McpOperationResult::Discovery {
+        message,
+        category,
+        items,
+        next_cursor,
+        cache,
+    })
+}
+
+fn merge_cache(a: Option<CacheHints>, b: Option<CacheHints>) -> Option<CacheHints> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.merge(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+fn with_cursor(operation: &McpOperation, cursor: String) -> Option<McpOperation> {
+    match operation {
+        McpOperation::Discover { category, .. } => Some(McpOperation::Discover {
+            category: category.clone(),
+            cursor: Some(cursor),
+        }),
+        McpOperation::DiscoverResourceTemplates { .. } => {
+            Some(McpOperation::DiscoverResourceTemplates {
+                cursor: Some(cursor),
+            })
+        }
+        _ => None,
+    }
+}
+
+async fn collect_pages(
+    client: &dyn McpClient,
+    app_id: &str,
+    operation: McpOperation,
+    events: &EventBroker,
+    inventory_stale_path: Option<&std::path::PathBuf>,
+) -> Result<McpOperationResult> {
+    let paginated = with_cursor(&operation, String::new()).is_some();
+    let first = client
+        .perform(app_id, operation.clone(), events, inventory_stale_path)
+        .await?;
+    if !paginated {
+        return Ok(first);
+    }
+    let McpOperationResult::Discovery {
+        category,
+        mut items,
+        mut next_cursor,
+        mut cache,
+        ..
+    } = first
+    else {
+        return Ok(first);
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut pages = 1usize;
+    while let Some(cursor) = next_cursor.take() {
+        if !seen.insert(cursor.clone()) {
+            events.emit(RuntimeEvent::Info {
+                app_id: app_id.to_owned(),
+                message: format!(
+                    "server repeated pagination cursor while listing {}; stopping",
+                    category.as_str()
+                ),
+            });
+            break;
+        }
+        if pages >= MAX_LIST_PAGES {
+            events.emit(RuntimeEvent::Info {
+                app_id: app_id.to_owned(),
+                message: format!(
+                    "stopped listing {} after {} pages; the list may be incomplete",
+                    category.as_str(),
+                    MAX_LIST_PAGES
+                ),
+            });
+            break;
+        }
+        let Some(next) = with_cursor(&operation, cursor) else {
+            break;
+        };
+        match client
+            .perform(app_id, next, events, inventory_stale_path)
+            .await?
+        {
+            McpOperationResult::Discovery {
+                items: page_items,
+                next_cursor: page_cursor,
+                cache: page_cache,
+                ..
+            } => {
+                items.extend(page_items);
+                next_cursor = page_cursor;
+                cache = merge_cache(cache, page_cache);
+            }
+            other => {
+                return Err(anyhow!(
+                    "unexpected response while paginating {}: {:?}",
+                    category.as_str(),
+                    other
+                ));
+            }
+        }
+        pages += 1;
+    }
+    Ok(McpOperationResult::Discovery {
+        message: format!(
+            "discovered {} {}{}",
+            items.len(),
+            category.as_str(),
+            if pages > 1 {
+                format!(" across {} pages", pages)
+            } else {
+                String::new()
+            }
+        ),
+        category,
+        items,
+        next_cursor: None,
+        cache,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +485,8 @@ pub async fn build_client(
                 config.config.server.stdio.clone(),
                 policy,
                 log_level,
-            )?;
+            )?
+            .with_accept_language(config.config.server.accept_language.clone());
             Ok(Box::new(match branded_client_info(config) {
                 Some((name, version)) => client.with_client_info(name, version),
                 None => client,
@@ -206,7 +495,8 @@ pub async fn build_client(
         ClientMode::StreamableHttp => {
             let config =
                 config.ok_or_else(|| anyhow!("missing config for streamable HTTP MCP client"))?;
-            let bearer_token = load_bearer_token(layout, config).await;
+            let auth = load_auth_session(layout, config).await;
+            let bearer_token = auth.access_token();
             let policy = VersionPolicy::parse(config.config.server.protocol_version.as_deref())?;
             let log_level = load_server_log_level(layout, config).await;
             let client = StreamableHttpMcpClient::new(
@@ -217,7 +507,9 @@ pub async fn build_client(
                 bearer_token,
                 policy,
                 log_level,
-            )?;
+            )?
+            .with_accept_language(config.config.server.accept_language.clone())
+            .with_auth_session(auth);
             Ok(Box::new(match branded_client_info(config) {
                 Some((name, version)) => client.with_client_info(name, version),
                 None => client,
@@ -242,10 +534,14 @@ async fn load_server_log_level(
     store.server_log_level(&config.name).await
 }
 
-/// Read the stored bearer token for a config from the same token-store file the
-/// `auth login` command writes to. Returns `None` when no token is stored (or the
-/// store can't be read) so unauthenticated servers keep working unchanged.
-async fn load_bearer_token(layout: &RuntimeLayout, config: &ResolvedAppConfig) -> Option<String> {
+/// Load the OAuth session for a config from the same token-store file the
+/// `auth login` command writes to (refreshing a near-expiry token, see
+/// [`crate::auth::session`]). A missing or unreadable store simply means no
+/// token, so unauthenticated servers keep working unchanged.
+async fn load_auth_session(
+    layout: &RuntimeLayout,
+    config: &ResolvedAppConfig,
+) -> std::sync::Arc<crate::auth::session::AuthSession> {
     let token_path = config
         .config
         .auth
@@ -253,21 +549,7 @@ async fn load_bearer_token(layout: &RuntimeLayout, config: &ResolvedAppConfig) -
         .as_ref()
         .map(PathBuf::from)
         .unwrap_or_else(|| layout.token_store_path(&config.name));
-    if !token_path.exists() {
-        return None;
-    }
-    let store = TokenStore::new(token_path);
-    match store.get(&config.name).await {
-        Ok(token) => token.map(|stored| stored.bearer_token),
-        Err(error) => {
-            tracing::warn!(
-                config = %config.name,
-                %error,
-                "failed to read token store for bearer auth; proceeding unauthenticated"
-            );
-            None
-        }
-    }
+    crate::auth::session::AuthSession::load(config, token_path).await
 }
 
 fn select_client_mode(config: Option<&ResolvedAppConfig>) -> ClientMode {
@@ -345,6 +627,9 @@ pub struct StreamableHttpMcpClient {
     /// Bearer token injected as `Authorization: Bearer <token>` on every
     /// request when present (populated from the token store at build time).
     bearer_token: Option<String>,
+    /// OAuth session: supplies the current token and handles 401 refresh /
+    /// 403 `insufficient_scope` step-up. Takes precedence over `bearer_token`.
+    auth: Option<std::sync::Arc<crate::auth::session::AuthSession>>,
 }
 
 /// The `clientInfo` a config's branding asks servers to see, if any.
@@ -362,6 +647,12 @@ impl StdioMcpClient {
     /// Introduce this client to the server as `name` `version`.
     pub fn with_client_info(mut self, name: String, version: String) -> Self {
         self.protocol = self.protocol.with_client_info(name, version);
+        self
+    }
+
+    /// Preferred response languages (SEP-2792).
+    pub fn with_accept_language(mut self, accept_language: Option<String>) -> Self {
+        self.protocol = self.protocol.with_accept_language(accept_language);
         self
     }
 
@@ -518,7 +809,18 @@ impl StdioMcpClient {
                 && has_id
                 && let Ok(server_request) = serde_json::from_value::<JsonRpcRequest>(value.clone())
             {
-                let response = if let Some(handler) = handler {
+                // MCP 2026-07-28 (SEP-2260 / SEP-2322): servers MUST NOT send
+                // requests to a modern client — input is gathered through
+                // `input_required` results instead. Never prompt the user
+                // for an unassociated request; reject it as invalid.
+                let modern = self
+                    .session
+                    .try_lock()
+                    .map(|session| session.era == ProtocolEra::Modern)
+                    .unwrap_or(false);
+                let response = if modern {
+                    unassociated_server_request_error(&server_request)
+                } else if let Some(handler) = handler {
                     handler.handle_request(&server_request)?
                 } else {
                     JsonRpcResponse {
@@ -551,11 +853,18 @@ impl StdioMcpClient {
                 continue;
             }
 
-            if has_id {
-                let response: JsonRpcResponse = serde_json::from_value(value).map_err(|error| {
-                    anyhow!("failed to decode stdio JSON-RPC response: {}", error)
-                })?;
-                if response.id == expected_id {
+            if !has_method && (value.get("result").is_some() || value.get("error").is_some()) {
+                let mut response: JsonRpcResponse =
+                    serde_json::from_value(value).map_err(|error| {
+                        anyhow!("failed to decode stdio JSON-RPC response: {}", error)
+                    })?;
+                if response.id.matches(&expected_id) {
+                    return Ok(response);
+                }
+                // An error without an id (parse error / invalid request)
+                // answers the only request in flight on this pipe.
+                if response.id.is_null() && response.error.is_some() {
+                    response.id = expected_id;
                     return Ok(response);
                 }
             }
@@ -656,7 +965,7 @@ impl StdioMcpClient {
                     self.protocol.complete_discover(
                         &mut session,
                         negotiated_version.clone(),
-                        discover,
+                        *discover,
                     );
                 }
                 events.emit(RuntimeEvent::Info {
@@ -679,8 +988,11 @@ impl StdioMcpClient {
                     } = classify_probe_response(&response)
                     {
                         let mut session = self.session.lock().await;
-                        self.protocol
-                            .complete_discover(&mut session, negotiated_version, discover);
+                        self.protocol.complete_discover(
+                            &mut session,
+                            negotiated_version,
+                            *discover,
+                        );
                         return Ok(());
                     }
                     return Err(anyhow!(
@@ -799,6 +1111,21 @@ impl StdioMcpClient {
                     .and_then(|meta| meta.get(META_SUBSCRIPTION_ID))
                     .and_then(Value::as_u64)
                     == Some(request_id);
+                // stdio: a server ends a listen stream with notifications/cancelled.
+                if method == "notifications/cancelled"
+                    && value
+                        .get("params")
+                        .and_then(|params| params.get("requestId"))
+                        .map(|id| {
+                            JsonRpcId::Number(request_id)
+                                .matches(&serde_json::from_value(id.clone()).unwrap_or_default())
+                        })
+                        .unwrap_or(false)
+                {
+                    return Err(anyhow!(
+                        "server terminated the subscriptions/listen stream before acknowledging it"
+                    ));
+                }
                 if method == "notifications/subscriptions/acknowledged" && matches_subscription {
                     let cancel = JsonRpcNotification::new(
                         "notifications/cancelled",
@@ -833,7 +1160,7 @@ impl StdioMcpClient {
             if !has_method
                 && has_id
                 && let Ok(response) = serde_json::from_value::<JsonRpcResponse>(value.clone())
-                && response.id == expected_id
+                && response.id.matches(&expected_id)
             {
                 if let Some(error) = response.error {
                     return Err(anyhow!(
@@ -876,6 +1203,12 @@ impl StreamableHttpMcpClient {
     /// Introduce this client to the server as `name` `version`.
     pub fn with_client_info(mut self, name: String, version: String) -> Self {
         self.protocol = self.protocol.with_client_info(name, version);
+        self
+    }
+
+    /// Preferred response languages (SEP-2792).
+    pub fn with_accept_language(mut self, accept_language: Option<String>) -> Self {
+        self.protocol = self.protocol.with_accept_language(accept_language);
         self
     }
 
@@ -931,7 +1264,17 @@ impl StreamableHttpMcpClient {
             session,
             next_request_id: Mutex::new(1),
             bearer_token,
+            auth: None,
         })
+    }
+
+    /// Attach the OAuth session that owns this client's access token.
+    pub fn with_auth_session(
+        mut self,
+        auth: std::sync::Arc<crate::auth::session::AuthSession>,
+    ) -> Self {
+        self.auth = Some(auth);
+        self
     }
 
     fn endpoint_display(&self) -> String {
@@ -1007,7 +1350,24 @@ impl StreamableHttpMcpClient {
         body: &[u8],
         wire_headers: &WireHeaders,
     ) -> Result<HttpTransportResponse> {
-        let response = self.dispatch_http_request(body, wire_headers).await?;
+        let mut response = self.dispatch_http_request(body, wire_headers).await?;
+        // 401 → refresh once; 403 insufficient_scope → step-up (bounded).
+        let mut attempt = 0;
+        while let Some(auth) = &self.auth {
+            let challenge = response
+                .headers()
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned);
+            if !auth
+                .recover(response.status().as_u16(), challenge.as_deref(), attempt)
+                .await?
+            {
+                break;
+            }
+            attempt += 1;
+            response = self.dispatch_http_request(body, wire_headers).await?;
+        }
         let status = response.status();
         let headers = response.headers().clone();
         let body = response
@@ -1064,7 +1424,11 @@ impl StreamableHttpMcpClient {
         for (name, value) in &wire_headers.params {
             builder = builder.header(format!("mcp-param-{}", name), value.as_str());
         }
-        if let Some(token) = &self.bearer_token {
+        let token = match &self.auth {
+            Some(auth) => auth.access_token(),
+            None => self.bearer_token.clone(),
+        };
+        if let Some(token) = token {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
         }
 
@@ -1120,7 +1484,7 @@ impl StreamableHttpMcpClient {
                     self.protocol.complete_discover(
                         &mut session,
                         negotiated_version.clone(),
-                        discover,
+                        *discover,
                     );
                 }
                 events.emit(RuntimeEvent::Info {
@@ -1142,8 +1506,11 @@ impl StreamableHttpMcpClient {
                     } = self.send_probe(&probe, &version).await?
                     {
                         let mut session = self.session.lock().await;
-                        self.protocol
-                            .complete_discover(&mut session, negotiated_version, discover);
+                        self.protocol.complete_discover(
+                            &mut session,
+                            negotiated_version,
+                            *discover,
+                        );
                         return Ok(());
                     }
                     return Err(anyhow!(
@@ -1189,6 +1556,48 @@ impl StreamableHttpMcpClient {
                 }
             }
         }
+    }
+
+    /// Re-read a tool's `inputSchema` from a fresh (paginated) `tools/list`.
+    async fn fresh_tool_schema(
+        &self,
+        session: &McpClientSession,
+        handler: &OperationMessageHandler,
+        tool: &str,
+    ) -> Result<Option<Value>> {
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_LIST_PAGES {
+            let id = self.allocate_request_id().await;
+            let mut params = json!({});
+            if let Some(cursor) = &cursor {
+                params["cursor"] = json!(cursor);
+            }
+            let mut request =
+                JsonRpcRequest::new(JsonRpcId::Number(id), "tools/list", Some(params));
+            self.protocol.inject_modern_meta(&mut request, session);
+            let response = self
+                .send_modern_jsonrpc(&request, &session.protocol_version, &[], Some(handler))
+                .await?;
+            let Some(result) = response.result else {
+                return Ok(None);
+            };
+            if let Some(found) = result
+                .get("tools")
+                .and_then(Value::as_array)
+                .and_then(|tools| {
+                    tools
+                        .iter()
+                        .find(|t| t.get("name").and_then(Value::as_str) == Some(tool))
+                })
+            {
+                return Ok(found.get("inputSchema").cloned());
+            }
+            match result.get("nextCursor").and_then(Value::as_str) {
+                Some(next) => cursor = Some(next.to_owned()),
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     async fn send_probe(&self, probe: &JsonRpcRequest, version: &str) -> Result<ProbeOutcome> {
@@ -1450,12 +1859,17 @@ fn modern_http_into_jsonrpc(
 }
 
 /// Source of the `Mcp-Name` header per MCP 2026-07-28: `params.name` for
-/// `tools/call` / `prompts/get`, `params.uri` for `resources/read`.
+/// `tools/call` / `prompts/get`, `params.uri` for `resources/read`, and —
+/// for official extensions — `params.taskId` on `tasks/get|update|cancel`
+/// (Tasks) and `params.name` on `events/poll|stream|subscribe|unsubscribe`
+/// (Events).
 fn mcp_name_for_request(request: &JsonRpcRequest) -> Option<String> {
     let params = request.params.as_ref()?;
     let field = match request.method.as_str() {
         "tools/call" | "prompts/get" => "name",
         "resources/read" => "uri",
+        "tasks/get" | "tasks/update" | "tasks/cancel" => "taskId",
+        "events/poll" | "events/stream" | "events/subscribe" | "events/unsubscribe" => "name",
         _ => return None,
     };
     params
@@ -1522,6 +1936,13 @@ struct HeaderAnnotation {
 /// `inputSchema`. Returns an error when any annotation violates the
 /// SEP-2243 constraints — per spec such a tool definition is invalid and
 /// MUST be excluded from `tools/list` by Streamable HTTP clients.
+/// Validate a schema's `x-mcp-header` annotations (SEP-2243). Streamable
+/// HTTP clients MUST exclude tools — and Events event types — whose
+/// annotations are invalid.
+pub fn validate_header_annotations(schema: &Value) -> Result<()> {
+    collect_header_annotations(schema).map(|_| ())
+}
+
 fn collect_header_annotations(input_schema: &Value) -> Result<Vec<HeaderAnnotation>> {
     fn walk(schema: &Value, path: &mut Vec<String>, out: &mut Vec<HeaderAnnotation>) -> Result<()> {
         // Annotations are only valid on chains made purely of `properties`
@@ -1864,6 +2285,19 @@ fn finish_modern_task(
     }
 }
 
+/// The MCP method an operation maps to (for error explanations).
+fn operation_method(operation: &McpOperation) -> Option<&'static str> {
+    Some(match operation {
+        McpOperation::InvokeAction { .. } => "tools/call",
+        McpOperation::ReadResource { .. } => "resources/read",
+        McpOperation::RunPrompt { .. } => "prompts/get",
+        McpOperation::TaskGet { .. } | McpOperation::TaskResult { .. } => "tasks/get",
+        McpOperation::TaskCancel { .. } => "tasks/cancel",
+        McpOperation::Complete { .. } => "completion/complete",
+        _ => return None,
+    })
+}
+
 /// Decode a modern complete/error response into an operation result.
 /// Most operations share the legacy decoders (extra fields such as
 /// `resultType`, `ttlMs` and `cacheScope` are ignored); the exceptions
@@ -1877,23 +2311,7 @@ async fn decode_modern_response(
     response: JsonRpcResponse,
 ) -> Result<McpOperationResult> {
     if let Some(error) = &response.error {
-        let hint = if error.code == crate::mcp::protocol::ERROR_UNSUPPORTED_PROTOCOL_VERSION {
-            let supported = error
-                .data
-                .as_ref()
-                .and_then(|data| data.get("supported"))
-                .map(|value| format!("; server supports {}", value))
-                .unwrap_or_default();
-            format!(" (unsupported protocol version{})", supported)
-        } else {
-            String::new()
-        };
-        return Err(anyhow!(
-            "json-rpc error {}: {}{}",
-            error.code,
-            error.message,
-            hint
-        ));
+        return Err(McpRpcError::from_error(operation_method(operation), error).into());
     }
 
     match operation {
@@ -2192,7 +2610,7 @@ impl McpClient for DemoMcpClient {
                     data,
                 })
             }
-            McpOperation::Discover { category } => {
+            McpOperation::Discover { category, .. } => {
                 let items = demo_discovery_items(&category);
                 let message = format!(
                     "discovered {} {} via demo server",
@@ -2207,6 +2625,8 @@ impl McpClient for DemoMcpClient {
                     message,
                     category,
                     items,
+                    next_cursor: None,
+                    cache: None,
                 })
             }
             McpOperation::RunPrompt { name, arguments } => {
@@ -2259,10 +2679,16 @@ impl McpClient for DemoMcpClient {
                     total: Some(2),
                 })
             }
-            McpOperation::DiscoverResourceTemplates => Ok(McpOperationResult::Discovery {
+            McpOperation::ExtensionRequest { method, .. } => Err(anyhow!(
+                "{} is not available on the demo server (it needs an MCP 2026-07-28 server with the matching extension)",
+                method
+            )),
+            McpOperation::DiscoverResourceTemplates { .. } => Ok(McpOperationResult::Discovery {
                 message: "discovered 0 resource templates via demo server".to_owned(),
                 category: DiscoveryCategory::Resources,
                 items: vec![],
+                next_cursor: None,
+                cache: None,
             }),
             McpOperation::SubscribeResource { uri } => Ok(McpOperationResult::Subscribed {
                 message: format!("demo subscribed to '{}'", uri),
@@ -2488,6 +2914,84 @@ impl McpClient for StdioMcpClient {
         map_streamable_http_response(&operation, response)
     }
 
+    async fn stream_request(
+        &self,
+        app_id: &str,
+        request: StreamRequest,
+        events: &EventBroker,
+        on_message: &mut StreamSink<'_>,
+    ) -> Result<Option<Value>> {
+        let handler = OperationMessageHandler {
+            app_id: app_id.to_owned(),
+            events: events.clone(),
+            inventory_stale_path: None,
+            roots: Vec::new(),
+        };
+        self.ensure_ready(app_id, events, &handler).await?;
+        let session = self.session.lock().await.clone();
+        if session.era != ProtocolEra::Modern {
+            return Err(anyhow!(
+                "{} requires an MCP 2026-07-28 server; this server negotiated {}",
+                request.method,
+                session.protocol_version
+            ));
+        }
+        let request_id = self.allocate_request_id().await;
+        let mut wire = JsonRpcRequest::new(
+            JsonRpcId::Number(request_id),
+            request.method.clone(),
+            Some(request.params.clone()),
+        );
+        self.protocol.inject_modern_meta(&mut wire, &session);
+
+        self.ensure_process().await?;
+        let mut process = self.process.lock().await;
+        let process = process
+            .as_mut()
+            .ok_or_else(|| anyhow!("stdio MCP process was not available"))?;
+        let payload = serde_json::to_string(&wire)?;
+        process
+            .stdin
+            .write_all(format!("{}\n", payload).as_bytes())
+            .await
+            .map_err(|error| anyhow!("failed to write {}: {}", request.method, error))?;
+        process.stdin.flush().await?;
+
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read =
+                process.stdout.read_line(&mut line).await.map_err(|error| {
+                    anyhow!("failed to read {} stream: {}", request.method, error)
+                })?;
+            if read == 0 {
+                return Err(anyhow!("stdio MCP server exited during {}", request.method));
+            }
+            let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            match route_stream_message(value, request_id, &request.method, &handler, on_message)? {
+                StreamStep::Continue => {}
+                StreamStep::Finished(result) => return Ok(result),
+                StreamStep::Stop => {
+                    let cancel = JsonRpcNotification::new(
+                        "notifications/cancelled",
+                        Some(
+                            json!({ "requestId": request_id, "reason": "client closed the stream" }),
+                        ),
+                    );
+                    let payload = serde_json::to_string(&cancel)?;
+                    process
+                        .stdin
+                        .write_all(format!("{}\n", payload).as_bytes())
+                        .await?;
+                    process.stdin.flush().await?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
     async fn cancel_request(&self, request_id: u64, reason: Option<&str>) -> Result<()> {
         let mut params = json!({ "requestId": request_id });
         if let Some(reason) = reason {
@@ -2556,15 +3060,21 @@ impl McpClient for StreamableHttpMcpClient {
                     .modern_subscribe(uri, &session_snapshot, &handler)
                     .await;
             }
-            let param_headers = if let McpOperation::InvokeAction {
-                arguments,
-                input_schema,
-                ..
-            } = &operation
-            {
-                extract_param_headers(input_schema.as_ref(), arguments)?
-            } else {
-                Vec::new()
+            let param_headers = match &operation {
+                McpOperation::InvokeAction {
+                    arguments,
+                    input_schema,
+                    ..
+                } => extract_param_headers(input_schema.as_ref(), arguments)?,
+                McpOperation::ExtensionRequest {
+                    params,
+                    header_schema: Some(schema),
+                    ..
+                } => match params.get("arguments") {
+                    Some(arguments) => extract_param_headers(Some(schema), arguments)?,
+                    None => Vec::new(),
+                },
+                _ => Vec::new(),
             };
             let request_id = self.allocate_request_id().await;
             let prepared =
@@ -2576,21 +3086,72 @@ impl McpClient for StreamableHttpMcpClient {
                 protocol_version: session_snapshot.protocol_version.clone(),
                 param_headers,
             };
-            let mut result = drive_modern_operation(
+            let mut result = match drive_modern_operation(
                 &self.protocol,
                 &session_snapshot,
                 &operation,
-                prepared.request,
+                prepared.request.clone(),
                 &sender,
                 &handler,
             )
-            .await?;
+            .await
+            {
+                // SEP-2243: on HeaderMismatch the client SHOULD refresh the
+                // tool definition (its x-mcp-header annotations may have
+                // changed) and retry once.
+                Err(error)
+                    if rpc_error_code(&error) == Some(ERROR_HEADER_MISMATCH)
+                        && matches!(operation, McpOperation::InvokeAction { .. }) =>
+                {
+                    let McpOperation::InvokeAction {
+                        capability,
+                        arguments,
+                        ..
+                    } = &operation
+                    else {
+                        unreachable!()
+                    };
+                    let fresh_schema = self
+                        .fresh_tool_schema(&session_snapshot, &handler, capability)
+                        .await?;
+                    let Some(fresh_schema) = fresh_schema else {
+                        return Err(error);
+                    };
+                    let param_headers = extract_param_headers(Some(&fresh_schema), arguments)?;
+                    events.emit(RuntimeEvent::Info {
+                        app_id: app_id.to_owned(),
+                        message: format!(
+                            "server reported a header mismatch for '{}'; retrying with the refreshed tool definition",
+                            capability
+                        ),
+                    });
+                    let retry_sender = HttpModernSender {
+                        client: self,
+                        handler: &handler,
+                        protocol_version: session_snapshot.protocol_version.clone(),
+                        param_headers,
+                    };
+                    let mut retry = prepared.request.clone();
+                    retry.id = JsonRpcId::Number(self.allocate_request_id().await);
+                    drive_modern_operation(
+                        &self.protocol,
+                        &session_snapshot,
+                        &operation,
+                        retry,
+                        &retry_sender,
+                        &handler,
+                    )
+                    .await?
+                }
+                other => other?,
+            };
             // MCP 2026-07-28 requires Streamable HTTP clients to exclude
             // tools whose x-mcp-header annotations are invalid.
             if matches!(
                 &operation,
                 McpOperation::Discover {
-                    category: DiscoveryCategory::Capabilities
+                    category: DiscoveryCategory::Capabilities,
+                    ..
                 }
             ) && let McpOperationResult::Discovery { items, .. } = &mut result
             {
@@ -2661,16 +3222,134 @@ impl McpClient for StreamableHttpMcpClient {
         map_streamable_http_response(&operation, response.response)
     }
 
+    async fn stream_request(
+        &self,
+        app_id: &str,
+        request: StreamRequest,
+        events: &EventBroker,
+        on_message: &mut StreamSink<'_>,
+    ) -> Result<Option<Value>> {
+        let handler = OperationMessageHandler {
+            app_id: app_id.to_owned(),
+            events: events.clone(),
+            inventory_stale_path: None,
+            roots: Vec::new(),
+        };
+        self.ensure_ready(app_id, events).await?;
+        let session = self.session.lock().await.clone();
+        if session.era != ProtocolEra::Modern {
+            return Err(anyhow!(
+                "{} requires an MCP 2026-07-28 server; this server negotiated {}",
+                request.method,
+                session.protocol_version
+            ));
+        }
+        let request_id = self.allocate_request_id().await;
+        let mut wire = JsonRpcRequest::new(
+            JsonRpcId::Number(request_id),
+            request.method.clone(),
+            Some(request.params.clone()),
+        );
+        self.protocol.inject_modern_meta(&mut wire, &session);
+        let param_headers = match (&request.header_schema, request.params.get("arguments")) {
+            (Some(schema), Some(arguments)) => extract_param_headers(Some(schema), arguments)?,
+            _ => Vec::new(),
+        };
+        let bytes = serde_json::to_vec(&wire)?;
+        let headers = WireHeaders::modern(&session.protocol_version, &wire, &param_headers);
+        let response = self.dispatch_http_request(&bytes, &headers).await?;
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned);
+        if status != StatusCode::OK
+            || !content_type
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("text/event-stream")
+        {
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .map_err(|error| anyhow!("failed to read {} response: {}", request.method, error))?
+                .to_bytes();
+            let raw = HttpTransportResponse {
+                status,
+                content_type,
+                session_id: None,
+                protocol_version: None,
+                body,
+            };
+            let jsonrpc = modern_http_into_jsonrpc(raw, Some(&handler))?;
+            if let Some(error) = &jsonrpc.error {
+                return Err(McpRpcError::from_error(Some(&request.method), error).into());
+            }
+            return Ok(jsonrpc.result);
+        }
+
+        let mut body = response.into_body();
+        let mut buffer = String::new();
+        loop {
+            let Some(frame) = body.frame().await else {
+                // The server closed the stream without a final frame.
+                return Ok(None);
+            };
+            let frame = frame
+                .map_err(|error| anyhow!("failed to read {} stream: {}", request.method, error))?;
+            if let Some(data) = frame.data_ref() {
+                buffer.push_str(&String::from_utf8_lossy(data).replace("\r\n", "\n"));
+            }
+            while let Some(boundary) = buffer.find("\n\n") {
+                let event = buffer[..boundary].to_owned();
+                buffer.replace_range(..boundary + 2, "");
+                // SSE comment lines (`:` keep-alives) carry no data.
+                let payload = event
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data:"))
+                    .map(str::trim_start)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if payload.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(&payload) else {
+                    continue;
+                };
+                match route_stream_message(
+                    value,
+                    request_id,
+                    &request.method,
+                    &handler,
+                    on_message,
+                )? {
+                    StreamStep::Continue => {}
+                    StreamStep::Finished(result) => return Ok(result),
+                    // Dropping the body closes the stream — the HTTP
+                    // cancellation signal.
+                    StreamStep::Stop => return Ok(None),
+                }
+            }
+        }
+    }
+
     async fn cancel_request(&self, request_id: u64, reason: Option<&str>) -> Result<()> {
+        let session_snapshot = {
+            let session = self.session.lock().await;
+            session.clone()
+        };
+        // MCP 2026-07-28 over Streamable HTTP: closing the response stream is
+        // the cancellation signal; clients send no notifications over HTTP.
+        if session_snapshot.era == ProtocolEra::Modern {
+            return Ok(());
+        }
         let mut params = json!({ "requestId": request_id });
         if let Some(reason) = reason {
             params["reason"] = json!(reason);
         }
         let notification = JsonRpcNotification::new("notifications/cancelled", Some(params));
-        let session_snapshot = {
-            let session = self.session.lock().await;
-            session.clone()
-        };
         self.send_notification(&notification, &session_snapshot)
             .await
     }
@@ -2681,7 +3360,17 @@ fn map_streamable_http_response(
     response: JsonRpcResponse,
 ) -> Result<McpOperationResult> {
     match operation {
-        McpOperation::Discover { category } => map_discovery_response(category, response),
+        McpOperation::ExtensionRequest { method, .. } => {
+            if let Some(error) = &response.error {
+                return Err(McpRpcError::from_error(Some(method), error).into());
+            }
+            Ok(McpOperationResult::Extension {
+                message: format!("{} completed", method),
+                method: method.clone(),
+                result: response.result.unwrap_or_else(|| json!({})),
+            })
+        }
+        McpOperation::Discover { category, .. } => map_discovery_response(category, response),
         McpOperation::InvokeAction {
             capability,
             arguments,
@@ -2736,7 +3425,7 @@ fn map_streamable_http_response(
                 total,
             })
         }
-        McpOperation::DiscoverResourceTemplates => {
+        McpOperation::DiscoverResourceTemplates { .. } => {
             let result = response
                 .result
                 .ok_or_else(|| anyhow!("resources/templates/list did not return a result"))?;
@@ -2764,6 +3453,8 @@ fn map_streamable_http_response(
                 message: format!("discovered {} resource templates", items.len()),
                 category: DiscoveryCategory::Resources,
                 items,
+                next_cursor: next_cursor_of(&result),
+                cache: CacheHints::from_result(&result),
             })
         }
         McpOperation::SubscribeResource { uri } => {
@@ -2989,7 +3680,18 @@ fn map_discovery_response(
         ),
         category: category.clone(),
         items,
+        next_cursor: next_cursor_of(&result),
+        cache: CacheHints::from_result(&result),
     })
+}
+
+/// A list result's `nextCursor`. Any string — including `""` — is a cursor;
+/// only an absent or `null` field ends pagination.
+fn next_cursor_of(result: &Value) -> Option<String> {
+    result
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
 }
 
 fn map_tool_call_response(
@@ -3401,6 +4103,7 @@ mod tests {
                     endpoint: Some(endpoint.to_owned()),
                     stdio: StdioServerConfig::default(),
                     protocol_version: None,
+                    accept_language: None,
                 },
                 defaults: DefaultsConfig::default(),
                 logging: LoggingConfig::default(),
@@ -3639,6 +4342,7 @@ mod tests {
                 request_id,
                 &McpOperation::Discover {
                     category: DiscoveryCategory::Resources,
+                    cursor: None,
                 },
             )
             .expect("request should prepare");
@@ -3846,6 +4550,188 @@ mod tests {
             None,
         );
         assert_eq!(mcp_name_for_request(&list), None);
+    }
+
+    #[test]
+    fn mcp_name_covers_tasks_and_events_extension_methods() {
+        let request = |method: &str, params: Value| {
+            JsonRpcRequest::new(JsonRpcId::Number(1), method, Some(params))
+        };
+        for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+            assert_eq!(
+                mcp_name_for_request(&request(method, json!({ "taskId": "t-1" }))),
+                Some("t-1".to_owned())
+            );
+        }
+        assert_eq!(
+            mcp_name_for_request(&request("events/poll", json!({ "name": "email.received" }))),
+            Some("email.received".to_owned())
+        );
+    }
+
+    /// A client whose list pages are scripted by cursor.
+    struct PagedClient {
+        pages: std::collections::HashMap<Option<String>, (Vec<Value>, Option<String>, u64)>,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl McpClient for PagedClient {
+        async fn metadata(&self, app_id: &str) -> Result<ConnectionMetadata> {
+            Ok(ConnectionMetadata {
+                app_id: app_id.to_owned(),
+                server_name: "paged".to_owned(),
+                server_version: "1".to_owned(),
+                transport: TransportKind::Stdio,
+            })
+        }
+        async fn negotiated_session(&self) -> Option<McpClientSession> {
+            None
+        }
+        async fn perform(
+            &self,
+            _app_id: &str,
+            operation: McpOperation,
+            _events: &EventBroker,
+            _stale: Option<&PathBuf>,
+        ) -> Result<McpOperationResult> {
+            let (category, cursor, templates) = match operation {
+                McpOperation::Discover { category, cursor } => (category, cursor, false),
+                McpOperation::DiscoverResourceTemplates { cursor } => {
+                    (DiscoveryCategory::Resources, cursor, true)
+                }
+                other => return Err(anyhow!("unexpected {:?}", other)),
+            };
+            self.calls.lock().unwrap().push(format!(
+                "{}:{:?}",
+                if templates { "templates" } else { "list" },
+                cursor
+            ));
+            if templates {
+                return Ok(McpOperationResult::Discovery {
+                    message: String::new(),
+                    category,
+                    items: vec![json!({ "uriTemplate": "x://{id}", "kind": "resource_template" })],
+                    next_cursor: None,
+                    cache: Some(CacheHints {
+                        ttl_ms: 10,
+                        private: false,
+                    }),
+                });
+            }
+            let (items, next, ttl) = self
+                .pages
+                .get(&cursor)
+                .cloned()
+                .ok_or_else(|| anyhow!("unknown cursor"))?;
+            Ok(McpOperationResult::Discovery {
+                message: String::new(),
+                category,
+                items,
+                next_cursor: next,
+                cache: Some(CacheHints {
+                    ttl_ms: ttl,
+                    private: ttl == 5,
+                }),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn pagination_follows_cursors_merges_hints_and_adds_templates() {
+        let mut pages = std::collections::HashMap::new();
+        pages.insert(
+            None,
+            (vec![json!({ "uri": "a://1" })], Some(String::new()), 100),
+        );
+        pages.insert(
+            Some(String::new()),
+            (vec![json!({ "uri": "a://2" })], Some("p3".to_owned()), 5),
+        );
+        pages.insert(
+            Some("p3".to_owned()),
+            (vec![json!({ "uri": "a://3" })], None, 50),
+        );
+        let client = PagedClient {
+            pages,
+            calls: Default::default(),
+        };
+        let events = EventBroker::new(Vec::new());
+        let result = perform_with_timeout(
+            &client,
+            "app",
+            McpOperation::Discover {
+                category: DiscoveryCategory::Resources,
+                cursor: None,
+            },
+            &events,
+            None,
+            0,
+        )
+        .await
+        .expect("pages collected");
+        let McpOperationResult::Discovery {
+            items,
+            cache,
+            next_cursor,
+            ..
+        } = result
+        else {
+            panic!("expected discovery");
+        };
+        assert_eq!(items.len(), 4, "3 resources + 1 template: {items:?}");
+        assert_eq!(next_cursor, None);
+        assert_eq!(
+            cache,
+            Some(CacheHints {
+                ttl_ms: 5,
+                private: true
+            })
+        );
+        assert_eq!(
+            client.calls.lock().unwrap().as_slice(),
+            [
+                "list:None",
+                "list:Some(\"\")",
+                "list:Some(\"p3\")",
+                "templates:None"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pagination_stops_on_a_repeated_cursor() {
+        let mut pages = std::collections::HashMap::new();
+        pages.insert(
+            None,
+            (vec![json!({ "id": "a" })], Some("loop".to_owned()), 100),
+        );
+        pages.insert(
+            Some("loop".to_owned()),
+            (vec![json!({ "id": "b" })], Some("loop".to_owned()), 100),
+        );
+        let client = PagedClient {
+            pages,
+            calls: Default::default(),
+        };
+        let events = EventBroker::new(Vec::new());
+        let result = perform_with_timeout(
+            &client,
+            "app",
+            McpOperation::Discover {
+                category: DiscoveryCategory::Capabilities,
+                cursor: None,
+            },
+            &events,
+            None,
+            0,
+        )
+        .await
+        .expect("loop is cut");
+        let McpOperationResult::Discovery { items, .. } = result else {
+            panic!()
+        };
+        assert_eq!(items.len(), 2);
     }
 
     #[test]
