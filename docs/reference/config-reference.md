@@ -27,6 +27,7 @@ server:
   transport: streamable_http                 # streamable_http | stdio
   endpoint: "http://localhost:3001/mcp"      # Required for streamable_http transport
   protocol_version: auto                     # auto | 2026-07-28 | 2025-11-25
+  accept_language: null                      # e.g. "de-CH, en;q=0.5" (2026-07-28 servers)
   stdio:
     command: "npx"                           # Subprocess command (required for stdio)
     args:                                    # Subprocess arguments
@@ -80,6 +81,7 @@ discovery:                                   # Optional: where the command list 
   auto: true                                 # Discover on demand when nothing is cached
   snapshot: null                             # Inventory snapshot, relative to this file
   ttl_seconds: null                          # Re-discover when the list is older than this
+  server_ttl: true                           # Honor the server's ttlMs/cacheScope hints
 
 branding:                                    # Optional: publish as a CLI under its own name
   name: "email"                              # Product name (data dir, OAuth client, clientInfo)
@@ -156,6 +158,19 @@ Which MCP protocol revision to speak:
 - `2025-11-25` — legacy only. Skips the probe and goes straight to the
   `initialize` handshake (saves one round trip on servers you know are
   legacy).
+
+#### `server.accept_language`
+
+| Type | Default |
+|------|---------|
+| `string \| null` | `null` |
+
+Preferred languages for server-generated text (tool descriptions, prompts,
+error messages), in HTTP `Accept-Language` syntax — e.g. `de-CH, de;q=0.9,
+en;q=0.5`. Sent to MCP 2026-07-28 servers on every request as
+`_meta["io.modelcontextprotocol/acceptLanguage"]` (SEP-2792). mcp2cli never
+derives it from your locale; leave it unset to send nothing. Servers that do
+not support the convention ignore it.
 
 #### `server.endpoint`
 
@@ -479,7 +494,21 @@ Path to an inventory snapshot written by `mcp2cli package snapshot`, relative to
 |------|---------|
 | `integer` | `null` (never) |
 
-Before running a command, re-discover if the cached command list is older than this many seconds. If the refresh fails, the stale list is kept and nothing is reported. `--help` never triggers a refresh.
+Before running a command, re-discover if the cached command list is older than this many seconds. If the refresh fails, the stale list is kept and nothing is reported. `--help` never triggers a refresh. When set, this overrides the server's own cache hints (`discovery.server_ttl`).
+
+#### `discovery.server_ttl`
+
+| Type | Default |
+|------|---------|
+| `boolean` | `true` |
+
+Honor the freshness hints MCP 2026-07-28 servers attach to list results
+(`ttlMs`, `cacheScope`; SEP-2549) when `ttl_seconds` is not set. Before a
+command runs, a cached list whose server TTL has passed is re-fetched (a
+server answering `ttlMs: 0` is therefore re-listed before every command), and
+a list marked `private` is never reused after the credential changes (for
+example after `auth login` as a different user). A failed refresh keeps the
+stale list. Set to `false` to keep the cached list until `ls` refreshes it.
 
 ---
 

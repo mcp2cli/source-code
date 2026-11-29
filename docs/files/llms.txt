@@ -96,6 +96,9 @@ inspect
 jobs list|show|wait|cancel|watch
 auth login|logout|status
 subscribe URI / unsubscribe URI
+watch [--tools|--resources|--prompts] [--resource URI] [--task ID] [--limit N]
+skills list|show|read|pull|ls-dir     # MCP Skills extension (2026-07-28 servers)
+events list|poll|stream|subscribe|unsubscribe   # MCP Events extension
 log LEVEL
 ```
 

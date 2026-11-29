@@ -142,25 +142,29 @@ email draft create --subject "New draft"
 
 ### Protocol Coverage
 
-Full dual-revision implementation of the Model Context Protocol — **[MCP 2026-07-28](https://modelcontextprotocol.io/specification/draft)** (stateless, per-request `_meta`, `server/discover`, MRTR, the tasks extension) **and** **[MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25)** (initialize handshake, sessions). By default mcp2cli probes with `server/discover` and falls back to the legacy handshake automatically, exactly as the 2026-07-28 backward-compatibility rules describe; pin either revision with `server.protocol_version`. See the **[Protocol Coverage reference](docs/protocol-coverage.md)** for per-feature, per-revision detail, source pointers, and CLI examples.
+Full dual-revision implementation of the Model Context Protocol — **[MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)** (final revision: stateless, per-request `_meta`, `server/discover`, MRTR, cache hints, and the Tasks, Skills and Events extensions) **and** **[MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25)** (initialize handshake, sessions). By default mcp2cli probes with `server/discover` and falls back to the legacy handshake automatically, exactly as the 2026-07-28 backward-compatibility rules describe; pin either revision with `server.protocol_version`. See the **[Protocol Coverage reference](docs/protocol-coverage.md)** for per-feature, per-revision detail, source pointers, and CLI examples.
 
 | Category | 2025-11-25 | 2026-07-28 | mcp2cli surface |
 |---|---|---|---|
 | **Lifecycle** | `initialize` + `notifications/initialized`, `ping` | stateless `_meta` on every request, `server/discover` | One handshake or probe per session; `ping` works in both (maps to `server/discover` on modern servers) |
-| **Discovery** | `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` + `notifications/*/list_changed` | same lists + `ttlMs`/`cacheScope` freshness hints | `ls` populates a persistent cache; list-change notifications / TTL hints keep it fresh |
+| **Discovery** | `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` + `notifications/*/list_changed` | same lists + `ttlMs`/`cacheScope` freshness hints | `ls` populates a persistent cache across every `nextCursor` page; list-change notifications / TTL hints keep it fresh |
 | **Tool invocation** | `tools/call` | `tools/call` + `resultType`, MRTR retries, `x-mcp-header` → `Mcp-Param-*` mirroring | Typed `clap` flags from JSON Schema; progress token attached automatically |
-| **Resources** | `resources/read`, `resources/subscribe`/`unsubscribe` | `resources/read` (MRTR-capable), `subscriptions/listen` | `get <URI>` for concrete reads; `subscribe` verifies the era-appropriate subscription |
+| **Resources** | `resources/read`, `resources/subscribe`/`unsubscribe` | `resources/read` (MRTR-capable), `subscriptions/listen` | `get <URI>` for concrete reads; `subscribe` verifies the era-appropriate subscription; `watch` keeps a listen stream open |
 | **Prompts** | `prompts/get` | `prompts/get` (MRTR-capable) | Each prompt becomes a command with typed argument flags |
 | **Completions** | `completion/complete` with `ref.context` | same | `complete` command with `ref` context (resource or prompt) |
 | **Logging** | `logging/setLevel`, `notifications/message` | per-request `_meta["…/logLevel"]` | `log <LEVEL>` works in both; the level persists and is injected per-request on modern servers |
 | **Progress** | `notifications/progress` + `_meta.progressToken` | same (request-scoped stream) | Progress tokens auto-attached; ticks rendered to stderr or event sinks |
 | **Cancellation** | `notifications/cancelled` (bidirectional) | `notifications/cancelled` (stdio) / closing the response stream (HTTP) | Ctrl+C cancels the in-flight request |
 | **Server input** *(elicitation/sampling/roots)* | server-initiated JSON-RPC requests | [MRTR](docs/protocol-coverage.md#multi-round-trip-requests-2026-07-28): `resultType: "input_required"` + retry with `inputResponses` | Same interactive terminal prompts in both revisions |
+| **Skills** *(extension)* | — | `skills/list`, `skills/get`, `resources/directory/read` | [`skills list/show/read/pull`](docs/features/mcp-extensions.md#skills) with digest verification |
+| **Events** *(extension)* | — | `events/list`, `poll`, `stream`, `subscribe`, `unsubscribe` | [`events poll/stream/subscribe`](docs/features/mcp-extensions.md#events) — poll, push or webhook |
+| **Observability** | `_meta` trace context | `traceparent`/`tracestate`/`baggage` (SEP-414) | Forwarded from `TRACEPARENT`/`TRACESTATE`/`BAGGAGE` |
 | **Tasks** | experimental core (`_meta.task`, `tasks/get`/`result`/`cancel`) | official `io.modelcontextprotocol/tasks` extension (`resultType: "task"`, polled `tasks/get`, `tasks/update`) | [`--background`](docs/features/background-jobs.md) creates a task; `jobs show/wait/cancel/watch` tracks it; unsolicited modern tasks are polled transparently |
 
 ### Operations
 
-- **[Authentication](docs/features/authentication.md)** — `auth login/logout/status` with file-backed token persistence
+- **[Authentication](docs/features/authentication.md)** — OAuth 2.1 per MCP 2026-07-28: pre-registered clients, Client ID Metadata Documents, dynamic registration, refresh tokens, scope step-up; `auth login/logout/status`
+- **[MCP extensions](docs/features/mcp-extensions.md)** — Skills, Events, and long-lived `watch` streams
 - **[Event system](docs/features/event-system.md)** — 5 sink types: stderr, HTTP webhook, Unix socket, SSE server, command exec
 - **[Output formats](docs/features/output-formats.md)** — `--json`, `--output json|ndjson|human` — every command supports structured output
 - **[Request timeouts](docs/features/request-timeouts.md)** — global default + per-command `--timeout` override

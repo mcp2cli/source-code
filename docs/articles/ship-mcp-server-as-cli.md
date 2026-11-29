@@ -196,7 +196,7 @@ email auth logout
 
 ### What your server needs for browser login
 
-Nothing mcp2cli-specific — the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization):
+Nothing mcp2cli-specific — the [MCP authorization spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization):
 
 1. Answer unauthenticated requests with `401` and a `WWW-Authenticate` header pointing at your protected-resource metadata.
 2. Serve `/.well-known/oauth-protected-resource`, naming your authorization server.
