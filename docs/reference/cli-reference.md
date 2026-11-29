@@ -348,6 +348,7 @@ email get mail://thread/123
 
 ```bash
 email auth login           # Start browser OAuth, or store a supplied bearer token
+email auth login --scope files:write   # Re-authorize with extra scopes (step-up)
 email auth logout          # Clear stored credentials
 email auth status          # Show current auth state
 ```
@@ -356,7 +357,11 @@ For streamable-HTTP configs, `auth login` starts OAuth authorization-code + PKCE
 when no token is supplied. Existing bearer-token workflows still work via piped
 stdin (`echo "$TOKEN" | email auth login`) or
 `--input-json '{"bearer_token": "<token>"}'`. With `--non-interactive` and no
-token available it fails fast.
+token available it fails fast. `--scope` (repeatable) adds scopes to the
+browser OAuth request on top of the server's defaults and the scopes already
+granted — the fix for an `insufficient_scope` error. See
+[Authentication](../features/authentication.md) for client registration,
+refresh, and step-up behavior.
 
 ---
 
