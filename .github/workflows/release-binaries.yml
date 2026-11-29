@@ -64,15 +64,15 @@ jobs:
             os: ubuntu-latest
             cross: true
           # Intel macOS — cross-compiled from arm64 runner since
-          # macos-13 (the last Intel-host runner) is being retired.
+          # macos-13 (the last Intel-host runner) is retired; macos-14 too.
           # Rust supports x86_64-apple-darwin natively from Apple
           # Silicon via `rustup target add`.
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-latest
             cross: false
           # Apple Silicon macOS.
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
             cross: false
     runs-on: ${{ matrix.os }}
     steps:
