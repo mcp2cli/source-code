@@ -50,9 +50,10 @@ use anyhow::{Context, Result, anyhow};
 use directories::ProjectDirs;
 use figment::{
     Figment,
-    providers::{Env, Format, Serialized, Yaml},
+    providers::{Env, Format, Serialized},
 };
 use serde::{Deserialize, Serialize};
+use serde_saphyr::figment::Yaml;
 
 use crate::{mcp::model::TransportKind, output::OutputFormat};
 
@@ -903,7 +904,7 @@ pub fn write_named_config(
             .with_context(|| format!("failed to create config directory: {}", parent.display()))?;
     }
 
-    let yaml = serde_yaml::to_string(&config).context("failed to serialize config as yaml")?;
+    let yaml = serde_saphyr::to_string(&config).context("failed to serialize config as yaml")?;
     fs::write(&path, yaml)
         .with_context(|| format!("failed to write config file: {}", path.display()))?;
 

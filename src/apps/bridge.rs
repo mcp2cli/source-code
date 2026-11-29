@@ -413,7 +413,7 @@ struct DiscoveryItemsSnapshot {
     items: Vec<Value>,
     cached: bool,
     live_error: Option<String>,
-    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    updated_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1785,7 +1785,7 @@ async fn auth_login(context: &AppContext) -> Result<CommandOutput> {
     let stored = StoredToken {
         bearer_token: token,
         account: account.clone(),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -1903,7 +1903,7 @@ async fn auth_login_demo(context: &AppContext) -> Result<CommandOutput> {
         state: AuthSessionState::Authenticated,
         account: Some(account.clone()),
         server: Some(context.config.server.display_name.clone()),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -1942,7 +1942,7 @@ async fn auth_logout(context: &AppContext) -> Result<CommandOutput> {
         state: AuthSessionState::LoggedOut,
         account: None,
         server: Some(context.config.server.display_name.clone()),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -1966,7 +1966,7 @@ async fn auth_logout_demo(context: &AppContext) -> Result<CommandOutput> {
         state: AuthSessionState::LoggedOut,
         account: None,
         server: Some(context.config.server.display_name.clone()),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -2007,7 +2007,7 @@ async fn auth_status(context: &AppContext) -> Result<CommandOutput> {
         .as_ref()
         .map(|t| t.updated_at)
         .or_else(|| local_auth.as_ref().map(|r| r.updated_at))
-        .unwrap_or_else(chrono::Utc::now);
+        .unwrap_or_else(jiff::Timestamp::now);
 
     let record = AuthSessionRecord {
         config_name: context.config_name.clone(),
@@ -2034,7 +2034,7 @@ async fn auth_status(context: &AppContext) -> Result<CommandOutput> {
                 account.unwrap_or_else(|| "unknown".to_owned())
             ),
             format!("server: {}", context.config.server.display_name),
-            format!("updated: {}", updated_at.to_rfc3339()),
+            format!("updated: {}", updated_at.to_string()),
         ],
         json!({
             "state": state,
@@ -2067,7 +2067,7 @@ async fn auth_status_demo(context: &AppContext) -> Result<CommandOutput> {
         state: state.clone(),
         account: account.clone(),
         server: Some(context.config.server.display_name.clone()),
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     context
         .services
@@ -2088,7 +2088,7 @@ async fn auth_status_demo(context: &AppContext) -> Result<CommandOutput> {
                     .unwrap_or_else(|| "unknown".to_owned())
             ),
             format!("server: {}", context.config.server.display_name),
-            format!("updated: {}", reconciled.updated_at.to_rfc3339()),
+            format!("updated: {}", reconciled.updated_at.to_string()),
         ],
         json!({
             "state": reconciled.state,
@@ -2682,10 +2682,7 @@ fn stale_discovery_prefix_lines(snapshot: &DiscoveryItemsSnapshot) -> Vec<String
 
     let mut lines = Vec::new();
     if let Some(updated_at) = snapshot.updated_at {
-        lines.push(format!(
-            "source: cached inventory from {}",
-            updated_at.to_rfc3339()
-        ));
+        lines.push(format!("source: cached inventory from {}", updated_at));
     }
     if let Some(live_error) = &snapshot.live_error {
         lines.push(format!("live_error: {}", live_error));
@@ -2716,7 +2713,7 @@ fn cached_discovery_output_from_inventory(
     let mut lines = vec![
         format!(
             "source: cached inventory from {}",
-            inventory.updated_at.to_rfc3339()
+            inventory.updated_at.to_string()
         ),
         format!("live_error: {}", live_error),
     ];
@@ -2788,7 +2785,7 @@ fn validate_cached_capability_support(
 
     Err(anyhow!(
         "cached negotiated capability view from {} shows server '{}' does not advertise {} support required for '{}'; refresh the cache with '{}' after reconnecting if server capabilities changed",
-        view.updated_at.to_rfc3339(),
+        view.updated_at,
         view.server_info
             .as_ref()
             .map(|value| value.name.as_str())
@@ -3098,7 +3095,7 @@ fn parse_scalar_value(value: &str) -> Value {
 mod tests {
     use super::*;
     use crate::mcp::protocol::{PeerInfo, ServerCapabilities};
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn negotiated_view(capabilities: ServerCapabilities) -> NegotiatedCapabilityView {
         NegotiatedCapabilityView {
@@ -3112,7 +3109,7 @@ mod tests {
                 version: "1.0.0".to_owned(),
             }),
             server_capabilities: capabilities,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -3402,7 +3399,7 @@ mod tests {
             resources: None,
             resource_templates: None,
             prompts: Some(vec![json!({ "name": "simple-prompt" })]),
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
 
         let error = validate_cached_inventory_support(
@@ -3436,7 +3433,7 @@ mod tests {
             resources: Some(vec![json!({ "uri": "demo://resource/file.md" })]),
             resource_templates: None,
             prompts: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
 
         let result = validate_cached_inventory_support(
@@ -3584,7 +3581,7 @@ mod tests {
             })]),
             resource_templates: None,
             prompts: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
 
         let output = cached_discovery_output_from_inventory(
@@ -3623,7 +3620,7 @@ mod tests {
             resources: None,
             resource_templates: None,
             prompts: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
 
         let output = cached_discovery_output_from_inventory(

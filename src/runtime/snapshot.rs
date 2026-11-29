@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,7 +24,7 @@ pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InventorySnapshot {
     pub schema_version: u32,
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: Timestamp,
     /// Tool that wrote the file, e.g. `mcp2cli 0.2.0`. Informational.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generator: Option<String>,
@@ -113,7 +113,7 @@ mod tests {
             resources: Some(vec![json!({"uri": "mail://inbox"})]),
             resource_templates: None,
             prompts: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
 
         InventorySnapshot::from_inventory(&inventory)

@@ -32,7 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -335,7 +335,7 @@ impl TelemetryRecorder {
         TelemetryEvent {
             schema: 1,
             installation_id: self.installation_id.clone(),
-            timestamp: Utc::now().to_rfc3339(),
+            timestamp: Timestamp::now().to_string(),
             cli_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
@@ -432,7 +432,6 @@ impl TelemetryRecorder {
 
         let endpoint = endpoint.clone();
         let path_clone = path.clone();
-        let cli_version = env!("CARGO_PKG_VERSION").to_string();
 
         // Runs on a detached std::thread so the CLI's actual work never
         // waits on network I/O — [`Self::flush`] later gives this thread
@@ -442,19 +441,14 @@ impl TelemetryRecorder {
         // the thread outlives that flush window (best-effort
         // continuation); they don't block the CLI itself.
         let handle = std::thread::spawn(move || {
-            let user_agent = format!("mcp2cli/{cli_version}");
-            let agent = ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(2))
-                .timeout(Duration::from_secs(5))
-                .user_agent(&user_agent)
-                .tls_config(std::sync::Arc::new(crate::tls::client_config()))
-                .build();
+            let agent =
+                crate::tls::http_agent(Duration::from_secs(5), Some(Duration::from_secs(2)));
             let response = agent
                 .post(&endpoint)
-                .set("Content-Type", "application/json")
-                .send_string(&payload);
+                .header("Content-Type", "application/json")
+                .send(&payload);
             match response {
-                Ok(r) if (200..300).contains(&r.status()) => {
+                Ok(r) if r.status().is_success() => {
                     // Only drop the shipped events from disk after a
                     // confirmed 2xx — otherwise we'd lose data on a
                     // transient collector failure.
@@ -506,10 +500,10 @@ fn random_hex(bytes: usize) -> String {
 }
 
 fn rfc3339_to_ns(ts: &str) -> u64 {
-    chrono::DateTime::parse_from_rfc3339(ts)
+    ts.parse::<jiff::Timestamp>()
         .ok()
-        .and_then(|dt| dt.timestamp_nanos_opt())
-        .unwrap_or(0) as u64
+        .and_then(|t| u64::try_from(t.as_nanosecond()).ok())
+        .unwrap_or(0)
 }
 
 /// Build the OTLP/JSON `resourceSpans` envelope that wraps a batch

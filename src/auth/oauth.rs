@@ -84,10 +84,7 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
     // Trust the bundled webpki roots plus any SSL_CERT_FILE override (see
     // crate::tls), so OAuth discovery and token exchange work behind the
     // same corporate TLS-inspection proxies the MCP transport does.
-    let agent = ureq::AgentBuilder::new()
-        .timeout(options.timeout)
-        .tls_config(std::sync::Arc::new(crate::tls::client_config()))
-        .build();
+    let agent = crate::tls::http_agent(options.timeout, None);
 
     let protected = discover_protected_resource(&agent, &endpoint_url)?;
     let auth_server_url = protected.authorization_servers.first().ok_or_else(|| {
@@ -202,12 +199,11 @@ fn discover_protected_resource(
 
 fn metadata_url_from_challenge(agent: &ureq::Agent, endpoint: &str) -> Result<Option<String>> {
     match agent.get(endpoint).call() {
-        Ok(_) => Ok(None),
-        Err(ureq::Error::Status(401, response)) => Ok(response
-            .header("www-authenticate")
-            .and_then(|header| parse_www_authenticate_param(header, "resource_metadata"))),
-        Err(ureq::Error::Status(_, response)) => Ok(response
-            .header("www-authenticate")
+        Ok(response) if response.status().is_success() => Ok(None),
+        Ok(response) => Ok(response
+            .headers()
+            .get("www-authenticate")
+            .and_then(|header| header.to_str().ok())
             .and_then(|header| parse_www_authenticate_param(header, "resource_metadata"))),
         Err(error) => Err(anyhow!(
             "failed to probe MCP endpoint for auth challenge: {error}"
@@ -254,11 +250,8 @@ fn register_client(
         .post(registration_endpoint)
         .send_json(serde_json::to_value(request)?)
         .map_err(ureq_error)
-        .and_then(|response| {
-            response
-                .into_json()
-                .context("failed to parse dynamic client registration response")
-        })
+        .and_then(read_json_response)
+        .context("failed to parse dynamic client registration response")
 }
 
 fn authorization_url(
@@ -308,14 +301,11 @@ fn exchange_code(
 
     agent
         .post(token_endpoint)
-        .set("content-type", "application/x-www-form-urlencoded")
-        .send_string(&body)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .send(&body)
         .map_err(ureq_error)
-        .and_then(|response| {
-            response
-                .into_json()
-                .context("failed to parse token response")
-        })
+        .and_then(read_json_response)
+        .context("failed to parse token response")
 }
 
 /// Path component of the loopback redirect URI `login()` registers
@@ -520,23 +510,28 @@ fn get_json<T: for<'de> Deserialize<'de>>(agent: &ureq::Agent, url: &str) -> Res
         .get(url)
         .call()
         .map_err(ureq_error)
-        .and_then(|response| {
-            response
-                .into_json()
-                .with_context(|| format!("failed to parse JSON from {url}"))
-        })
+        .and_then(read_json_response)
+        .with_context(|| format!("failed to parse JSON from {url}"))
+}
+
+/// Decode a JSON body from a 2xx response; any other status becomes an
+/// `HTTP <status>: <body>` error so OAuth server error payloads stay visible.
+fn read_json_response<T: for<'de> Deserialize<'de>>(
+    response: http::Response<ureq::Body>,
+) -> Result<T> {
+    let status = response.status();
+    let mut body = response.into_body();
+    if !status.is_success() {
+        let message = body
+            .read_to_string()
+            .unwrap_or_else(|_| "<failed to read response body>".to_owned());
+        return Err(anyhow!("HTTP {}: {message}", status.as_u16()));
+    }
+    body.read_json().map_err(|error| anyhow!("{error}"))
 }
 
 fn ureq_error(error: ureq::Error) -> anyhow::Error {
-    match error {
-        ureq::Error::Status(status, response) => {
-            let message = response
-                .into_string()
-                .unwrap_or_else(|_| "<failed to read response body>".to_owned());
-            anyhow!("HTTP {status}: {message}")
-        }
-        other => anyhow!("{other}"),
-    }
+    anyhow!("{error}")
 }
 
 fn select_scopes(

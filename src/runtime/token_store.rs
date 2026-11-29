@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 
@@ -24,7 +24,7 @@ use tokio::fs;
 pub struct StoredToken {
     pub bearer_token: String,
     pub account: Option<String>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -116,7 +116,7 @@ mod tests {
         let token = StoredToken {
             bearer_token: "tok-abc".to_owned(),
             account: Some("user@example.com".to_owned()),
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
         store.put("work", token.clone()).await.unwrap();
 
@@ -138,7 +138,7 @@ mod tests {
                 StoredToken {
                     bearer_token: "secret".to_owned(),
                     account: None,
-                    updated_at: Utc::now(),
+                    updated_at: Timestamp::now(),
                 },
             )
             .await
@@ -158,7 +158,7 @@ mod tests {
                 StoredToken {
                     bearer_token: "tok-abc".to_owned(),
                     account: None,
-                    updated_at: Utc::now(),
+                    updated_at: Timestamp::now(),
                 },
             )
             .await

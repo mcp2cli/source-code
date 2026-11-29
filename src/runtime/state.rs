@@ -31,7 +31,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{fs, sync::Mutex};
@@ -63,7 +63,7 @@ pub struct AuthSessionRecord {
     pub state: AuthSessionState,
     pub account: Option<String>,
     pub server: Option<String>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,8 +99,8 @@ pub struct JobRecord {
     pub remote_task_id: Option<String>,
     pub result: Option<Value>,
     pub failure_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub struct NegotiatedCapabilityView {
     pub session_id: Option<String>,
     pub server_info: Option<PeerInfo>,
     pub server_capabilities: ServerCapabilities,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,7 +125,7 @@ pub struct DiscoveryInventoryView {
     pub resources: Option<Vec<Value>>,
     pub resource_templates: Option<Vec<Value>>,
     pub prompts: Option<Vec<Value>>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -146,7 +146,7 @@ struct PersistedState {
     /// `generated_at` of the snapshot that last seeded each config's
     /// inventory, so one snapshot seeds the cache exactly once.
     #[serde(default)]
-    seeded_snapshots: BTreeMap<String, DateTime<Utc>>,
+    seeded_snapshots: BTreeMap<String, Timestamp>,
 }
 
 pub struct StateStore {
@@ -221,7 +221,7 @@ impl StateStore {
             session_id: session.session_id.clone(),
             server_info: session.server_info.clone(),
             server_capabilities,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
         let bytes = {
             let mut state = self.state.lock().await;
@@ -267,7 +267,7 @@ impl StateStore {
     }
 
     /// `generated_at` of the snapshot that last seeded this config's inventory.
-    pub async fn seeded_snapshot(&self, config_name: &str) -> Option<DateTime<Utc>> {
+    pub async fn seeded_snapshot(&self, config_name: &str) -> Option<Timestamp> {
         self.state
             .lock()
             .await
@@ -313,10 +313,10 @@ impl StateStore {
                     resources: None,
                     resource_templates: None,
                     prompts: None,
-                    updated_at: Utc::now(),
+                    updated_at: Timestamp::now(),
                 });
             entry.app_id = app_id.to_owned();
-            entry.updated_at = Utc::now();
+            entry.updated_at = Timestamp::now();
             match category {
                 DiscoveryCategory::Capabilities => entry.tools = Some(items),
                 DiscoveryCategory::Resources => {
@@ -364,8 +364,8 @@ impl StateStore {
             remote_task_id,
             result: None,
             failure_reason: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         };
         let bytes = {
             let mut state = self.state.lock().await;
@@ -438,7 +438,7 @@ impl StateStore {
                 job.result = result;
             }
             job.failure_reason = failure_reason;
-            job.updated_at = Utc::now();
+            job.updated_at = Timestamp::now();
             let snapshot = job.clone();
             let bytes =
                 serde_json::to_vec_pretty(&*state).context("failed to serialize job state")?;

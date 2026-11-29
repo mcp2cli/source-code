@@ -16,7 +16,7 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{Result, anyhow};
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::{
     apps::AppContext,
@@ -109,8 +109,8 @@ pub async fn resolve(context: &AppContext, requested: Option<&str>) -> Inventory
     let expired = requested.is_some()
         && match (&inventory, discovery.ttl_seconds) {
             (Some(cached), Some(ttl)) => {
-                let age = Utc::now().signed_duration_since(cached.updated_at);
-                age.num_seconds() > i64::try_from(ttl).unwrap_or(i64::MAX)
+                let age = Timestamp::now().duration_since(cached.updated_at);
+                age.as_secs() > i64::try_from(ttl).unwrap_or(i64::MAX)
             }
             _ => false,
         };
@@ -465,7 +465,7 @@ mod tests {
         .await;
         let mut stale = InventorySnapshot {
             schema_version: crate::runtime::SNAPSHOT_SCHEMA_VERSION,
-            generated_at: Utc::now() - chrono::Duration::days(30),
+            generated_at: Timestamp::now() - jiff::SignedDuration::from_hours(24 * 30),
             generator: None,
             tools: vec![json!({ "id": "old-send", "kind": "tool" })],
             resources: Vec::new(),
@@ -500,7 +500,7 @@ mod tests {
         // Stamped by an author whose clock is a day ahead of this machine's.
         InventorySnapshot {
             schema_version: crate::runtime::SNAPSHOT_SCHEMA_VERSION,
-            generated_at: Utc::now() + chrono::Duration::days(1),
+            generated_at: Timestamp::now() + jiff::SignedDuration::from_hours(24),
             generator: None,
             tools: vec![json!({ "id": "snapshot-tool", "kind": "tool" })],
             resources: Vec::new(),

@@ -744,7 +744,7 @@ mod tests {
                     { "name": "style", "required": false, "description": "Summary style" }
                 ]
             })]),
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 
@@ -913,7 +913,7 @@ mod tests {
             resources: None,
             resource_templates: None,
             prompts: None,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         };
         let mut manifest = CommandManifest::from_inventory(&inventory);
         manifest.apply_profile(&ProfileOverlay {
