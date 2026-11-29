@@ -235,7 +235,7 @@ const pkg = require("../package.json");
 run({ name: "email", config: path.join(__dirname, "..", "email.yaml"), version: pkg.version });
 ```
 
-The [`mcp2cli`](https://www.npmjs.com/package/mcp2cli) npm package resolves the native runtime. It carries no binary itself: the binaries live in `@mcp2cli/linux-x64`, `@mcp2cli/linux-arm64`, `@mcp2cli/darwin-x64` and `@mcp2cli/darwin-arm64`, each marked with `os`/`cpu` and listed as an optional dependency, so npm installs exactly one. There is no postinstall script and no download at install time — it works behind a proxy and in locked-down CI.
+The [`mcp2cli`](https://www.npmjs.com/package/mcp2cli) npm package resolves the native runtime. It carries no binary itself: the binaries live in `@mcp2cli-dev/linux-x64`, `@mcp2cli-dev/linux-arm64`, `@mcp2cli-dev/darwin-x64` and `@mcp2cli-dev/darwin-arm64`, each marked with `os`/`cpu` and listed as an optional dependency, so npm installs exactly one. There is no postinstall script and no download at install time — it works behind a proxy and in locked-down CI.
 
 The Linux binaries are statically linked (musl), so they run on every distribution, including Alpine and hosts with an old glibc.
 

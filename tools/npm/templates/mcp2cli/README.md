@@ -40,10 +40,10 @@ returns the binary's location if you need to spawn it yourself. Guide:
 
 | Platform | Package |
 |---|---|
-| Linux x64 | `@mcp2cli/linux-x64` |
-| Linux arm64 | `@mcp2cli/linux-arm64` |
-| macOS x64 | `@mcp2cli/darwin-x64` |
-| macOS arm64 | `@mcp2cli/darwin-arm64` |
+| Linux x64 | `@mcp2cli-dev/linux-x64` |
+| Linux arm64 | `@mcp2cli-dev/linux-arm64` |
+| macOS x64 | `@mcp2cli-dev/darwin-x64` |
+| macOS arm64 | `@mcp2cli-dev/darwin-arm64` |
 
 The Linux binaries are statically linked (musl), so they run on any
 distribution regardless of its glibc version, including Alpine. On another
