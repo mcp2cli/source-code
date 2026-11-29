@@ -1,3 +1,34 @@
+## 0.2.0 (2026-11-29)
+
+### Features
+
+- **auth:** MCP 2026-07-28 authorization parity
+- **mcp:** MCP 2026-07-28 final-revision parity, Skills and Events extensions
+- ⚠️  **mcp:** MCP 2026-07-28 final parity, Skills/Events extensions, auth, and dependency updates
+
+### Docs
+
+- MCP 2026-07-28 final parity, SEP matrix, Skills/Events/watch guide
+- ⚠️  upgrade notes for 0.2.0
+- **auth:** document MCP 2026-07-28 authorization support and config
+
+### ⚠️  Breaking Changes
+
+- **mcp:** MCP 2026-07-28 final parity, Skills/Events extensions, auth, and dependency updates
+- upgrade notes for 0.2.0
+  discovery now honors MCP 2026-07-28 cache hints by
+  default (stale lists are re-fetched before a command runs; set
+  discovery.server_ttl: false to opt out), follows every nextCursor page and
+  lists resource templates; auth login no longer falls back to the
+  authorization server's scopes_supported, and branded CLIs without an
+  explicit branding.builtin_commands list gain the watch/skills/events
+  built-ins. See docs/upgrading.md.
+  Claude-Session: https://claude.ai/code/session_01FYoRGh17vc3N1zkpw4PkdL
+
+### ❤️ Thank You
+
+- Andrii Tsok
+
 ## 0.1.10 (2026-09-21)
 
 ### Features
