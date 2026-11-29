@@ -80,7 +80,7 @@ use crate::{
         is_modern_protocol_error, modern_offline_result, modern_result_kind, parse_input_required,
         parse_modern_task, select_modern_version,
     },
-    runtime::{EventBroker, RuntimeEvent, StateStore, TokenStore},
+    runtime::{EventBroker, RuntimeEvent, StateStore},
 };
 
 /// How long the stdio `server/discover` era probe may wait before the
@@ -206,7 +206,8 @@ pub async fn build_client(
         ClientMode::StreamableHttp => {
             let config =
                 config.ok_or_else(|| anyhow!("missing config for streamable HTTP MCP client"))?;
-            let bearer_token = load_bearer_token(layout, config).await;
+            let auth = load_auth_session(layout, config).await;
+            let bearer_token = auth.access_token();
             let policy = VersionPolicy::parse(config.config.server.protocol_version.as_deref())?;
             let log_level = load_server_log_level(layout, config).await;
             let client = StreamableHttpMcpClient::new(
@@ -217,7 +218,8 @@ pub async fn build_client(
                 bearer_token,
                 policy,
                 log_level,
-            )?;
+            )?
+            .with_auth_session(auth);
             Ok(Box::new(match branded_client_info(config) {
                 Some((name, version)) => client.with_client_info(name, version),
                 None => client,
@@ -242,10 +244,14 @@ async fn load_server_log_level(
     store.server_log_level(&config.name).await
 }
 
-/// Read the stored bearer token for a config from the same token-store file the
-/// `auth login` command writes to. Returns `None` when no token is stored (or the
-/// store can't be read) so unauthenticated servers keep working unchanged.
-async fn load_bearer_token(layout: &RuntimeLayout, config: &ResolvedAppConfig) -> Option<String> {
+/// Load the OAuth session for a config from the same token-store file the
+/// `auth login` command writes to (refreshing a near-expiry token, see
+/// [`crate::auth::session`]). A missing or unreadable store simply means no
+/// token, so unauthenticated servers keep working unchanged.
+async fn load_auth_session(
+    layout: &RuntimeLayout,
+    config: &ResolvedAppConfig,
+) -> std::sync::Arc<crate::auth::session::AuthSession> {
     let token_path = config
         .config
         .auth
@@ -253,21 +259,7 @@ async fn load_bearer_token(layout: &RuntimeLayout, config: &ResolvedAppConfig) -
         .as_ref()
         .map(PathBuf::from)
         .unwrap_or_else(|| layout.token_store_path(&config.name));
-    if !token_path.exists() {
-        return None;
-    }
-    let store = TokenStore::new(token_path);
-    match store.get(&config.name).await {
-        Ok(token) => token.map(|stored| stored.bearer_token),
-        Err(error) => {
-            tracing::warn!(
-                config = %config.name,
-                %error,
-                "failed to read token store for bearer auth; proceeding unauthenticated"
-            );
-            None
-        }
-    }
+    crate::auth::session::AuthSession::load(config, token_path).await
 }
 
 fn select_client_mode(config: Option<&ResolvedAppConfig>) -> ClientMode {
@@ -345,6 +337,9 @@ pub struct StreamableHttpMcpClient {
     /// Bearer token injected as `Authorization: Bearer <token>` on every
     /// request when present (populated from the token store at build time).
     bearer_token: Option<String>,
+    /// OAuth session: supplies the current token and handles 401 refresh /
+    /// 403 `insufficient_scope` step-up. Takes precedence over `bearer_token`.
+    auth: Option<std::sync::Arc<crate::auth::session::AuthSession>>,
 }
 
 /// The `clientInfo` a config's branding asks servers to see, if any.
@@ -931,7 +926,17 @@ impl StreamableHttpMcpClient {
             session,
             next_request_id: Mutex::new(1),
             bearer_token,
+            auth: None,
         })
+    }
+
+    /// Attach the OAuth session that owns this client's access token.
+    pub fn with_auth_session(
+        mut self,
+        auth: std::sync::Arc<crate::auth::session::AuthSession>,
+    ) -> Self {
+        self.auth = Some(auth);
+        self
     }
 
     fn endpoint_display(&self) -> String {
@@ -1007,7 +1012,24 @@ impl StreamableHttpMcpClient {
         body: &[u8],
         wire_headers: &WireHeaders,
     ) -> Result<HttpTransportResponse> {
-        let response = self.dispatch_http_request(body, wire_headers).await?;
+        let mut response = self.dispatch_http_request(body, wire_headers).await?;
+        // 401 → refresh once; 403 insufficient_scope → step-up (bounded).
+        let mut attempt = 0;
+        while let Some(auth) = &self.auth {
+            let challenge = response
+                .headers()
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned);
+            if !auth
+                .recover(response.status().as_u16(), challenge.as_deref(), attempt)
+                .await?
+            {
+                break;
+            }
+            attempt += 1;
+            response = self.dispatch_http_request(body, wire_headers).await?;
+        }
         let status = response.status();
         let headers = response.headers().clone();
         let body = response
@@ -1064,7 +1086,11 @@ impl StreamableHttpMcpClient {
         for (name, value) in &wire_headers.params {
             builder = builder.header(format!("mcp-param-{}", name), value.as_str());
         }
-        if let Some(token) = &self.bearer_token {
+        let token = match &self.auth {
+            Some(auth) => auth.access_token(),
+            None => self.bearer_token.clone(),
+        };
+        if let Some(token) = token {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {}", token));
         }
 
