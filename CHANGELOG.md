@@ -1,3 +1,13 @@
+## 0.2.1 (2026-11-29)
+
+### Fixes
+
+- **npm:** publish platform packages under the @mcp2cli-dev scope
+
+### ❤️ Thank You
+
+- Andrii Tsok
+
 ## 0.2.0 (2026-11-29)
 
 ### Features
