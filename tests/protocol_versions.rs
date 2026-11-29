@@ -326,3 +326,261 @@ fn modern_unsubscribe_resolves_locally() {
         .success()
         .stdout(predicate::str::contains("subscriptions/listen stream"));
 }
+
+// ---------------------------------------------------------------------------
+// MCP 2026-07-28 final-revision behaviors
+// ---------------------------------------------------------------------------
+
+/// Prime + activate the modern fixture and return a dynamic-surface command.
+fn modern_dynamic(fixture: &TestFixture) -> assert_cmd::Command {
+    let config = fixture.write_fake_stdio_config("modern", "fake_modern_stdio.py", None);
+    prime_inventory(fixture, "modern", &config);
+    activate_config(fixture, "modern");
+    let mut cmd = support::mcp2cli_cmd(fixture);
+    cmd.timeout(TIMEOUT);
+    cmd
+}
+
+#[test]
+fn final_discover_result_reads_server_info_from_meta() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("fake-modern-server 1.0.0"));
+}
+
+#[test]
+fn tool_listing_follows_pagination_including_empty_cursor() {
+    require_python!();
+    let fixture = TestFixture::new();
+    // Page 1 ends with nextCursor "" — a valid cursor — and page 2 holds
+    // the rest of the tools.
+    modern_dynamic(&fixture)
+        .arg("ls")
+        .arg("--tools")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("echo"))
+        .stdout(predicate::str::contains("meta-echo"))
+        .stdout(predicate::str::contains("rogue"));
+}
+
+#[test]
+fn resource_templates_are_discovered_via_templates_list() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .arg("ls")
+        .arg("--resources")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("fake://notes/{id}"));
+}
+
+#[test]
+fn unassociated_server_requests_are_rejected_on_modern_sessions() {
+    require_python!();
+    let fixture = TestFixture::new();
+    let config = fixture.write_fake_stdio_config("modern", "fake_modern_stdio.py", None);
+    mcp2cli_with_config(&fixture, "modern", &config)
+        .arg("invoke")
+        .arg("--capability")
+        .arg("rogue")
+        .timeout(TIMEOUT)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("answered with -32602"));
+}
+
+#[test]
+fn trace_context_is_propagated_into_request_meta() {
+    require_python!();
+    let fixture = TestFixture::new();
+    let config = fixture.write_fake_stdio_config("modern", "fake_modern_stdio.py", None);
+    mcp2cli_with_config(&fixture, "modern", &config)
+        .env(
+            "TRACEPARENT",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .env("TRACESTATE", "vendor=abc")
+        .arg("invoke")
+        .arg("--capability")
+        .arg("meta-echo")
+        .timeout(TIMEOUT)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"traceparent\": \"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\"",
+        ))
+        .stdout(predicate::str::contains("\"tracestate\": \"vendor=abc\""))
+        .stdout(predicate::str::contains("io.modelcontextprotocol/events"));
+}
+
+#[test]
+fn watch_holds_a_listen_stream_and_prints_tagged_notifications() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .arg("watch")
+        .arg("--tools")
+        .arg("--limit")
+        .arg("1")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "notifications/subscriptions/acknowledged",
+        ))
+        .stdout(predicate::str::contains("notifications/tools/list_changed"))
+        // The untagged prompts notification belongs to no stream.
+        .stdout(predicate::str::contains("prompts/list_changed").not());
+}
+
+// ---------------------------------------------------------------------------
+// Skills extension (SEP-2640)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn skills_are_listed_shown_and_read_with_digest_verification() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .arg("skills")
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("refunds"))
+        .stdout(predicate::str::contains(
+            "skill://acme/billing/refunds/SKILL.md",
+        ));
+
+    support::mcp2cli_cmd(&fixture)
+        .timeout(TIMEOUT)
+        .args(["skills", "read", "refunds", "--file", "references/GUIDE.md"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Step 1."));
+}
+
+#[test]
+fn skills_with_mismatched_content_are_refused() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .args(["skills", "read", "tampered"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("refusing unverified content"));
+}
+
+#[test]
+fn skills_pull_materializes_under_the_server_label() {
+    require_python!();
+    let fixture = TestFixture::new();
+    let out = fixture.dir.path().join("pulled");
+    modern_dynamic(&fixture)
+        .args(["skills", "pull", "refunds", "--out"])
+        .arg(&out)
+        .assert()
+        .success();
+    let guide = out.join("modern/skill/acme/billing/refunds/references/GUIDE.md");
+    assert_eq!(
+        std::fs::read_to_string(guide).expect("guide pulled"),
+        "# Guide\nStep 1.\n"
+    );
+}
+
+#[test]
+fn skills_directory_read_is_gated_on_directory_read() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .args(["skills", "ls-dir", "skill://acme/billing/refunds"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "skill://acme/billing/refunds/references/",
+        ));
+}
+
+// ---------------------------------------------------------------------------
+// Events extension (SEP-3415)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn events_list_excludes_invalid_header_annotations() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .args(["events", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("email.received"))
+        .stdout(predicate::str::contains("bad.header").not());
+}
+
+#[test]
+fn events_poll_returns_events_and_the_next_cursor() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .args(["events", "poll", "email.received"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("next cursor c1"));
+    support::mcp2cli_cmd(&fixture)
+        .timeout(TIMEOUT)
+        .args(["events", "poll", "email.received", "--cursor", "c1"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("evt_1"));
+}
+
+#[test]
+fn events_stream_delivers_push_events_and_closes_at_the_limit() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .args(["events", "stream", "email.received", "--limit", "2"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("evt_1"))
+        .stdout(predicate::str::contains("evt_2"))
+        .stdout(predicate::str::contains("evt_3").not())
+        .stdout(predicate::str::contains("resume with --cursor c3"));
+}
+
+#[test]
+fn events_webhook_subscribe_generates_a_standard_webhooks_secret() {
+    require_python!();
+    let fixture = TestFixture::new();
+    modern_dynamic(&fixture)
+        .args([
+            "events",
+            "subscribe",
+            "email.received",
+            "--callback-url",
+            "https://hooks.example.com/x",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sub_123"))
+        .stdout(predicate::str::contains("secret: whsec_"));
+}
+
+#[test]
+fn extensions_are_refused_on_legacy_servers() {
+    require_python!();
+    let fixture = TestFixture::new();
+    let config = fixture.write_fake_stdio_config("legacy", "fake_legacy_stdio.py", None);
+    prime_inventory(&fixture, "legacy", &config);
+    activate_config(&fixture, "legacy");
+    support::mcp2cli_cmd(&fixture)
+        .timeout(TIMEOUT)
+        .args(["skills", "list"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("MCP 2026-07-28 extension"));
+}

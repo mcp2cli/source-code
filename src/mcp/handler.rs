@@ -252,7 +252,14 @@ impl OperationMessageHandler {
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or("unknown");
-        let message = params.get("message").and_then(Value::as_str).unwrap_or("");
+        // `notifications/tasks` (2026-07-28 Tasks extension) carries the full
+        // DetailedTask with `statusMessage`; the 2025-11-25 experimental
+        // `notifications/tasks/status` used `message`.
+        let message = params
+            .get("statusMessage")
+            .or_else(|| params.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
         self.events.emit(RuntimeEvent::Info {
             app_id: self.app_id.clone(),
             message: format!("task {} status: {} {}", task_id, status, message),

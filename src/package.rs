@@ -138,6 +138,7 @@ async fn discover_snapshot(
     ] {
         let operation = McpOperation::Discover {
             category: category.clone(),
+            cursor: None,
         };
         match perform_with_timeout(
             client.as_ref(),
@@ -657,6 +658,8 @@ mod tests {
             data_root: dir.path().join("data"),
             link_root: dir.path().join("bin"),
         };
+        // Other tests set MCP2CLI_TELEMETRY* while loading configs.
+        let _env = crate::config::tests::telemetry_env_lock();
         let loaded = AppConfig::load_named("email", Some(&out.join("email.yaml")), &layout)
             .expect("generated config should load");
         let branding = loaded.config.branding.expect("package must be branded");

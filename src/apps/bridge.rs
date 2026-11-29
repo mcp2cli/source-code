@@ -436,6 +436,7 @@ pub fn supports_root_command(token: &str) -> bool {
         "tool" | "resource" | "prompt" | "auth" | "jobs" | "doctor" | "inspect" | "ls"
         // dynamic runtime commands (require a cached discovery inventory)
         | "ping" | "log" | "complete" | "subscribe" | "unsubscribe" | "get"
+        | "watch" | "skills" | "events"
         // legacy aliases
         | "discover" | "invoke" | "read" | "list"
     )
@@ -484,8 +485,17 @@ fn static_bridge_defines_command(argv: &[OsString], invoked_as: &str) -> bool {
 }
 
 // Built-ins that exist only on the dynamic surface.
-const DYNAMIC_ONLY_COMMANDS: &[&str] =
-    &["ls", "ping", "log", "complete", "subscribe", "unsubscribe"];
+const DYNAMIC_ONLY_COMMANDS: &[&str] = &[
+    "ls",
+    "ping",
+    "log",
+    "complete",
+    "subscribe",
+    "unsubscribe",
+    "watch",
+    "skills",
+    "events",
+];
 
 /// What can be read from `argv` before the command list is known.
 struct ArgvProbe {
@@ -1151,6 +1161,7 @@ async fn execute_discover(
     let result = context
         .perform(McpOperation::Discover {
             category: category.clone(),
+            cursor: None,
         })
         .await;
     match result {
@@ -1158,7 +1169,10 @@ async fn execute_discover(
             message,
             category,
             items,
+            cache,
+            ..
         }) => {
+            let freshness = crate::apps::inventory::freshness(context, cache).await;
             context
                 .services
                 .state_store
@@ -1167,6 +1181,7 @@ async fn execute_discover(
                     &context.config_name,
                     category.clone(),
                     items.clone(),
+                    freshness,
                 )
                 .await?;
             Ok(CommandOutput::new(
@@ -2403,6 +2418,7 @@ fn discovery_output_lines(category: &DiscoveryCategory, items: &[Value]) -> Vec<
             .map(|item| {
                 let uri = item
                     .get("uri")
+                    .or_else(|| item.get("uriTemplate"))
                     .and_then(Value::as_str)
                     .unwrap_or("(unknown)");
                 let mime_type = item
@@ -2496,6 +2512,7 @@ async fn fetch_discovery_items_snapshot(
     let result = context
         .perform(McpOperation::Discover {
             category: category.clone(),
+            cursor: None,
         })
         .await;
 
@@ -2503,8 +2520,10 @@ async fn fetch_discovery_items_snapshot(
         Ok(McpOperationResult::Discovery {
             category: response_category,
             items,
+            cache,
             ..
         }) => {
+            let freshness = crate::apps::inventory::freshness(context, cache).await;
             context
                 .services
                 .state_store
@@ -2513,6 +2532,7 @@ async fn fetch_discovery_items_snapshot(
                     &context.config_name,
                     response_category,
                     items.clone(),
+                    freshness,
                 )
                 .await?;
             Ok(DiscoveryItemsSnapshot {
@@ -3107,6 +3127,7 @@ mod tests {
             server_info: Some(PeerInfo {
                 name: "cached-server".to_owned(),
                 version: "1.0.0".to_owned(),
+                title: None,
             }),
             server_capabilities: capabilities,
             updated_at: Timestamp::now(),
@@ -3400,6 +3421,7 @@ mod tests {
             resource_templates: None,
             prompts: Some(vec![json!({ "name": "simple-prompt" })]),
             updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         let error = validate_cached_inventory_support(
@@ -3434,6 +3456,7 @@ mod tests {
             resource_templates: None,
             prompts: None,
             updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         let result = validate_cached_inventory_support(
@@ -3582,6 +3605,7 @@ mod tests {
             resource_templates: None,
             prompts: None,
             updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         let output = cached_discovery_output_from_inventory(
@@ -3621,6 +3645,7 @@ mod tests {
             resource_templates: None,
             prompts: None,
             updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         let output = cached_discovery_output_from_inventory(

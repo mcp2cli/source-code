@@ -39,7 +39,7 @@ pub use host::{RuntimeHost, RuntimeServices};
 pub use sinks::{CommandExecSink, HttpWebhookSink, SseServerSink, UnixSocketSink};
 pub use snapshot::{InventorySnapshot, SNAPSHOT_SCHEMA_VERSION};
 pub use state::{
-    AuthSessionRecord, AuthSessionState, DiscoveryInventoryView, JobRecord, JobStatus,
-    NegotiatedCapabilityView, StateStore,
+    AuthSessionRecord, AuthSessionState, CategoryFreshness, DiscoveryInventoryView, JobRecord,
+    JobStatus, NegotiatedCapabilityView, StateStore,
 };
 pub use token_store::{StoredToken, TokenStore};

@@ -22,7 +22,8 @@ use crate::{
     apps::AppContext,
     config::BUILTIN_COMMANDS,
     mcp::model::{DiscoveryCategory, McpOperation, McpOperationResult},
-    runtime::{DiscoveryInventoryView, InventorySnapshot},
+    mcp::protocol::CacheHints,
+    runtime::{CategoryFreshness, DiscoveryInventoryView, InventorySnapshot},
 };
 
 // Hidden pre-manifest aliases the static bridge still answers to. They are part
@@ -106,11 +107,17 @@ pub async fn resolve(context: &AppContext, requested: Option<&str>) -> Inventory
         .is_none_or(|cached| cached.tools.is_none());
     // A refresh is worth a round-trip on the way to running a command, never on
     // the way to a help screen that the cache can already answer.
+    // An explicit `ttl_seconds` is the operator's own caching heuristic and
+    // wins; otherwise the server's SEP-2549 hints decide (`server_ttl`).
     let expired = requested.is_some()
         && match (&inventory, discovery.ttl_seconds) {
             (Some(cached), Some(ttl)) => {
                 let age = Timestamp::now().duration_since(cached.updated_at);
                 age.as_secs() > i64::try_from(ttl).unwrap_or(i64::MAX)
+            }
+            (Some(cached), None) if discovery.server_ttl => {
+                let auth = auth_context(context).await;
+                cached.stale_per_server(Timestamp::now(), auth.as_deref())
             }
             _ => false,
         };
@@ -185,10 +192,11 @@ pub async fn discover_all(context: &AppContext) -> Result<()> {
         let outcome = context
             .perform(McpOperation::Discover {
                 category: category.clone(),
+                cursor: None,
             })
             .await;
-        let items = match outcome {
-            Ok(McpOperationResult::Discovery { items, .. }) => items,
+        let (items, cache) = match outcome {
+            Ok(McpOperationResult::Discovery { items, cache, .. }) => (items, cache),
             Ok(other) => {
                 first_error.get_or_insert_with(|| {
                     anyhow!("unexpected MCP response to discovery: {:?}", other)
@@ -197,7 +205,7 @@ pub async fn discover_all(context: &AppContext) -> Result<()> {
             }
             Err(error) => {
                 if server_advertises(context, &category).await == Some(false) {
-                    Vec::new()
+                    (Vec::new(), None)
                 } else {
                     first_error.get_or_insert(error);
                     continue;
@@ -210,6 +218,7 @@ pub async fn discover_all(context: &AppContext) -> Result<()> {
                 &context.config.app.profile,
                 category,
                 items,
+                freshness(context, cache).await,
             )
             .await?;
     }
@@ -218,6 +227,36 @@ pub async fn discover_all(context: &AppContext) -> Result<()> {
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+/// Fingerprint of the credential this config talks to the server with, so
+/// `cacheScope: "private"` lists are never reused across authorization
+/// contexts (SEP-2549). `None` when unauthenticated.
+pub async fn auth_context(context: &AppContext) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let token = context
+        .services
+        .token_store
+        .get(&context.config_name)
+        .await
+        .ok()
+        .flatten()?;
+    let digest = Sha256::digest(token.bearer_token.as_bytes());
+    Some(digest[..8].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Freshness record for a freshly listed category.
+pub async fn freshness(
+    context: &AppContext,
+    cache: Option<CacheHints>,
+) -> Option<CategoryFreshness> {
+    let hints = cache?;
+    let auth = if hints.private {
+        auth_context(context).await
+    } else {
+        None
+    };
+    Some(CategoryFreshness::from_hints(hints, auth))
 }
 
 /// Whether the negotiated server capabilities include `category`. `None` when
@@ -293,7 +332,7 @@ mod tests {
             if self.hang {
                 std::future::pending::<()>().await;
             }
-            let McpOperation::Discover { category } = operation else {
+            let McpOperation::Discover { category, .. } = operation else {
                 return Err(anyhow!("unexpected operation"));
             };
             let items = match category {
@@ -311,6 +350,8 @@ mod tests {
                 message: "discovered".to_owned(),
                 category,
                 items,
+                next_cursor: None,
+                cache: None,
             })
         }
     }

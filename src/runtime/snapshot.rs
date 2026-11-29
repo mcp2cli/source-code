@@ -89,6 +89,7 @@ impl InventorySnapshot {
                 .then_some(self.resource_templates),
             prompts: Some(self.prompts),
             updated_at: self.generated_at,
+            freshness: Default::default(),
         }
     }
 
@@ -114,6 +115,7 @@ mod tests {
             resource_templates: None,
             prompts: None,
             updated_at: Timestamp::now(),
+            freshness: Default::default(),
         };
 
         InventorySnapshot::from_inventory(&inventory)

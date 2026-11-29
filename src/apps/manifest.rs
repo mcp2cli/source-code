@@ -745,6 +745,7 @@ mod tests {
                 ]
             })]),
             updated_at: jiff::Timestamp::now(),
+            freshness: Default::default(),
         }
     }
 
@@ -914,6 +915,7 @@ mod tests {
             resource_templates: None,
             prompts: None,
             updated_at: jiff::Timestamp::now(),
+            freshness: Default::default(),
         };
         let mut manifest = CommandManifest::from_inventory(&inventory);
         manifest.apply_profile(&ProfileOverlay {

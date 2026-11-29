@@ -28,6 +28,7 @@
 
 pub mod bridge;
 pub mod dynamic;
+pub mod extensions;
 pub mod inventory;
 pub mod manifest;
 

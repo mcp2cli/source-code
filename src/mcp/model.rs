@@ -93,6 +93,9 @@ pub enum McpOperation {
     },
     Discover {
         category: DiscoveryCategory,
+        /// Opaque pagination cursor from a previous page's `nextCursor`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
     },
     RunPrompt {
         name: String,
@@ -138,8 +141,23 @@ pub enum McpOperation {
     TaskCancel {
         task_id: String,
     },
-    /// List resource templates separately.
-    DiscoverResourceTemplates,
+    /// List resource templates separately (`resources/templates/list`).
+    DiscoverResourceTemplates {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
+    /// A request defined by an MCP extension (Skills, Events, …) that has no
+    /// dedicated operation. Only valid against MCP 2026-07-28 servers; the
+    /// client adds the required `_meta`, routing headers and MRTR handling.
+    ExtensionRequest {
+        method: String,
+        #[serde(default)]
+        params: Value,
+        /// Schema whose `x-mcp-header` annotations mirror `params.arguments`
+        /// into `Mcp-Param-*` headers (Events subscriptions).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        header_schema: Option<Value>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -160,6 +178,18 @@ pub enum McpOperationResult {
         message: String,
         category: DiscoveryCategory,
         items: Vec<Value>,
+        /// `nextCursor` of this page; the pagination driver follows it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_cursor: Option<String>,
+        /// SEP-2549 cache hints (merged across pages).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache: Option<crate::mcp::protocol::CacheHints>,
+    },
+    /// Raw result of an [`McpOperation::ExtensionRequest`].
+    Extension {
+        message: String,
+        method: String,
+        result: Value,
     },
     Prompt {
         message: String,

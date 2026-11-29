@@ -71,6 +71,24 @@ pub const META_LOG_LEVEL: &str = "io.modelcontextprotocol/logLevel";
 pub const META_SUBSCRIPTION_ID: &str = "io.modelcontextprotocol/subscriptionId";
 /// Extension identifier for the MCP Tasks extension.
 pub const TASKS_EXTENSION_ID: &str = "io.modelcontextprotocol/tasks";
+/// Result `_meta` key carrying the server's `Implementation` (MCP 2026-07-28).
+/// Replaces the RC-era top-level `DiscoverResult.serverInfo`.
+pub const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+/// Skills extension identifier (SEP-2640).
+pub const SKILLS_EXTENSION_ID: &str = "io.modelcontextprotocol/skills";
+/// Events extension identifier (SEP-3415).
+pub const EVENTS_EXTENSION_ID: &str = "io.modelcontextprotocol/events";
+/// W3C trace-context `_meta` keys (SEP-414) — unprefixed by design.
+pub const META_TRACEPARENT: &str = "traceparent";
+pub const META_TRACESTATE: &str = "tracestate";
+pub const META_BAGGAGE: &str = "baggage";
+/// Per-request user language preference (SEP-2792, accepted).
+pub const META_ACCEPT_LANGUAGE: &str = "io.modelcontextprotocol/acceptLanguage";
+/// Standard "invalid params" code; MCP 2026-07-28 also uses it for
+/// resource-not-found (SEP-2164) and unknown task ids.
+pub const ERROR_INVALID_PARAMS: i64 = -32602;
+/// Pre-2026-07-28 resource-not-found code; still accepted from older servers.
+pub const ERROR_RESOURCE_NOT_FOUND_LEGACY: i64 = -32002;
 
 /// MCP 2026-07-28 protocol error: HTTP headers do not match the body.
 pub const ERROR_HEADER_MISMATCH: i64 = -32020;
@@ -95,11 +113,61 @@ pub fn is_modern_protocol_error(code: i64) -> bool {
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
 #[serde(untagged)]
 pub enum JsonRpcId {
     Number(u64),
     String(String),
+    /// `null` / omitted id. JSON-RPC error responses to requests whose id
+    /// could not be determined (parse errors, invalid requests) carry no
+    /// usable id; MCP 2026-07-28 allows omitting it entirely.
+    #[default]
+    Null,
+}
+
+impl JsonRpcId {
+    /// Whether a peer-echoed id refers to `self`. Peers occasionally
+    /// re-encode numeric ids (`"7"`, `7.0`); treat those as the same id.
+    pub fn matches(&self, other: &JsonRpcId) -> bool {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a == b,
+            (Self::Number(a), Self::String(b)) | (Self::String(b), Self::Number(a)) => {
+                b.parse::<u64>().ok() == Some(*a)
+            }
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::Null, Self::Null) => true,
+            _ => false,
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+}
+
+impl<'de> Deserialize<'de> for JsonRpcId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::Null => Ok(Self::Null),
+            Value::String(value) => Ok(Self::String(value)),
+            Value::Number(number) => {
+                if let Some(value) = number.as_u64() {
+                    return Ok(Self::Number(value));
+                }
+                match number.as_f64() {
+                    Some(value)
+                        if value >= 0.0 && value.fract() == 0.0 && value <= u64::MAX as f64 =>
+                    {
+                        Ok(Self::Number(value as u64))
+                    }
+                    _ => Ok(Self::String(number.to_string())),
+                }
+            }
+            other => Err(serde::de::Error::custom(format!(
+                "invalid JSON-RPC id: {other}"
+            ))),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -148,9 +216,116 @@ pub struct JsonRpcError {
     pub data: Option<Value>,
 }
 
+/// A JSON-RPC error returned by an MCP server, kept typed so callers can
+/// react to specific codes (e.g. retry after `HeaderMismatch`) while the
+/// user still sees an actionable message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpRpcError {
+    /// The request method that failed, when known.
+    pub method: Option<String>,
+    pub code: i64,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+impl McpRpcError {
+    pub fn from_error(method: Option<&str>, error: &JsonRpcError) -> Self {
+        Self {
+            method: method.map(ToOwned::to_owned),
+            code: error.code,
+            message: error.message.clone(),
+            data: error.data.clone(),
+        }
+    }
+
+    /// Spec-defined explanation for well-known codes.
+    fn hint(&self) -> Option<String> {
+        let data = self.data.as_ref();
+        match self.code {
+            ERROR_UNSUPPORTED_PROTOCOL_VERSION | ERROR_UNSUPPORTED_PROTOCOL_VERSION_PRE_RC => {
+                Some(match data.and_then(|d| d.get("supported")) {
+                    Some(supported) => {
+                        format!("unsupported protocol version; server supports {supported}")
+                    }
+                    None => "unsupported protocol version".to_owned(),
+                })
+            }
+            ERROR_MISSING_REQUIRED_CLIENT_CAPABILITY => Some(
+                match data.and_then(|d| d.get("requiredCapabilities")) {
+                    Some(required) => {
+                        format!("server requires client capabilities mcp2cli did not declare: {required}")
+                    }
+                    None => "server requires a client capability mcp2cli did not declare".to_owned(),
+                },
+            ),
+            ERROR_HEADER_MISMATCH => Some(
+                "HTTP headers disagree with the request body; refresh the tool list (`ls`) and retry"
+                    .to_owned(),
+            ),
+            ERROR_INVALID_PARAMS | ERROR_RESOURCE_NOT_FOUND_LEGACY
+                if self.method.as_deref() == Some("resources/read") =>
+            {
+                Some("resource not found".to_owned())
+            }
+            ERROR_INVALID_PARAMS
+                if matches!(
+                    self.method.as_deref(),
+                    Some("tasks/get" | "tasks/update" | "tasks/cancel")
+                ) =>
+            {
+                Some("unknown or expired task id".to_owned())
+            }
+            // Events extension (SEP-3415) error codes.
+            -32023 => Some("not found".to_owned()),
+            -32024 => Some("forbidden".to_owned()),
+            -32025 => Some("resource exhausted".to_owned()),
+            -32026 => Some("unsupported".to_owned()),
+            -32027 => Some("callback endpoint error".to_owned()),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for McpRpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "json-rpc error {}: {}", self.code, self.message)?;
+        if let Some(hint) = self.hint() {
+            write!(f, " ({hint})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for McpRpcError {}
+
+/// Error code carried by an `anyhow` error produced from an [`McpRpcError`].
+pub fn rpc_error_code(error: &anyhow::Error) -> Option<i64> {
+    error.downcast_ref::<McpRpcError>().map(|error| error.code)
+}
+
+/// Response to a server-initiated request that is not associated with any
+/// client request. MCP 2026-07-28 forbids such requests (SEP-2260); the
+/// client answers `-32602` rather than acting on them.
+pub fn unassociated_server_request_error(request: &JsonRpcRequest) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: "2.0".to_owned(),
+        id: request.id.clone(),
+        result: None,
+        error: Some(JsonRpcError {
+            code: ERROR_INVALID_PARAMS,
+            message: format!(
+                "{} is not associated with a client request; MCP 2026-07-28 servers must use input_required results",
+                request.method
+            ),
+            data: None,
+        }),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JsonRpcResponse {
     pub jsonrpc: String,
+    #[serde(default)]
     pub id: JsonRpcId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
@@ -161,7 +336,7 @@ pub struct JsonRpcResponse {
 impl JsonRpcResponse {
     pub fn into_result<T: DeserializeOwned>(self) -> Result<T> {
         if let Some(error) = self.error {
-            return Err(anyhow!("json-rpc error {}: {}", error.code, error.message));
+            return Err(McpRpcError::from_error(None, &error).into());
         }
 
         let value = self
@@ -176,6 +351,8 @@ impl JsonRpcResponse {
 pub struct PeerInfo {
     pub name: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -286,15 +463,105 @@ pub struct InitializeResult {
 }
 
 /// Result of the modern `server/discover` request (MCP 2026-07-28).
+///
+/// In the final revision the server's identity moved out of the result
+/// body into `_meta["io.modelcontextprotocol/serverInfo"]`, and the result
+/// became a `CacheableResult` (`ttlMs`, `cacheScope`). RC-era servers that
+/// still send a top-level `serverInfo` are accepted too.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoverResult {
     pub supported_versions: Vec<String>,
     #[serde(default)]
     pub capabilities: ServerCapabilities,
-    pub server_info: PeerInfo,
+    /// RC-era location of the server identity; see [`Self::server_info`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_info: Option<PeerInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_scope: Option<String>,
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Map<String, Value>>,
+}
+
+impl DiscoverResult {
+    /// Server identity: `_meta["io.modelcontextprotocol/serverInfo"]`
+    /// (final 2026-07-28), falling back to the RC-era top-level field.
+    pub fn server_info(&self) -> Option<PeerInfo> {
+        self.meta
+            .as_ref()
+            .and_then(|meta| meta.get(META_SERVER_INFO))
+            .and_then(|info| serde_json::from_value(info.clone()).ok())
+            .or_else(|| self.server_info.clone())
+    }
+}
+
+/// Server identity carried on any modern result's `_meta`.
+pub fn result_server_info(result: &Value) -> Option<PeerInfo> {
+    result
+        .get("_meta")
+        .and_then(|meta| meta.get(META_SERVER_INFO))
+        .or_else(|| result.get("serverInfo"))
+        .and_then(|info| serde_json::from_value(info.clone()).ok())
+}
+
+/// SEP-2549 cache hints (`ttlMs`, `cacheScope`) on a cacheable result.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheHints {
+    /// Freshness lifetime in milliseconds. Absent, negative or malformed
+    /// values normalise to 0 (immediately stale), per the spec.
+    pub ttl_ms: u64,
+    /// `true` when `cacheScope` is `"private"` (reuse only within the same
+    /// authorization context). Absent or unknown scopes read as public.
+    pub private: bool,
+}
+
+impl CacheHints {
+    /// Read cache hints from a result; `None` when the result carries
+    /// neither field (legacy servers).
+    pub fn from_result(result: &Value) -> Option<Self> {
+        let ttl = result.get("ttlMs");
+        let scope = result.get("cacheScope");
+        if ttl.is_none() && scope.is_none() {
+            return None;
+        }
+        Some(Self {
+            ttl_ms: normalize_ttl_ms(ttl),
+            private: scope.and_then(Value::as_str) == Some("private"),
+        })
+    }
+
+    /// Combine hints across pages: the shortest lifetime wins, and any
+    /// private page makes the whole list private.
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            ttl_ms: self.ttl_ms.min(other.ttl_ms),
+            private: self.private || other.private,
+        }
+    }
+
+    pub fn scope_str(&self) -> &'static str {
+        if self.private { "private" } else { "public" }
+    }
+}
+
+fn normalize_ttl_ms(value: Option<&Value>) -> u64 {
+    match value {
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .or_else(|| {
+                number
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(|v| v.min(u64::MAX as f64) as u64)
+            })
+            .unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// Which shape of the protocol the negotiated session speaks.
@@ -403,7 +670,7 @@ pub enum ProbeOutcome {
     /// The server is modern; a mutually supported version was selected.
     Modern {
         negotiated_version: String,
-        discover: DiscoverResult,
+        discover: Box<DiscoverResult>,
     },
     /// The server is modern but none of our modern versions matched;
     /// `supported` lists the versions the server advertised.
@@ -454,7 +721,7 @@ pub fn classify_probe_response(response: &JsonRpcResponse) -> ProbeOutcome {
         Ok(discover) => match select_modern_version(&discover.supported_versions) {
             Some(version) => ProbeOutcome::Modern {
                 negotiated_version: version,
-                discover,
+                discover: Box::new(discover),
             },
             None => ProbeOutcome::ModernUnsupported {
                 supported: discover.supported_versions,
@@ -485,6 +752,57 @@ pub struct ProtocolEngine {
     /// Log level injected as `_meta[io.modelcontextprotocol/logLevel]`
     /// on modern requests (replaces `logging/setLevel`).
     log_level: Option<String>,
+    /// W3C trace context propagated into every request's `_meta`
+    /// (`traceparent` / `tracestate` / `baggage`, SEP-414).
+    trace_context: Map<String, Value>,
+    /// Preferred response languages (`Accept-Language` grammar), sent as
+    /// `_meta[io.modelcontextprotocol/acceptLanguage]` (SEP-2792).
+    accept_language: Option<String>,
+}
+
+/// Read W3C trace context from the OpenTelemetry environment-variable
+/// carrier (`TRACEPARENT`, `TRACESTATE`, `BAGGAGE`), so a CLI invocation
+/// inside a traced pipeline joins the caller's trace. Malformed values are
+/// dropped rather than forwarded.
+pub fn trace_context_from_env() -> Map<String, Value> {
+    trace_context_from(|key| std::env::var(key).ok())
+}
+
+fn trace_context_from(get: impl Fn(&str) -> Option<String>) -> Map<String, Value> {
+    let mut context = Map::new();
+    let Some(traceparent) = get("TRACEPARENT").map(|v| v.trim().to_ascii_lowercase()) else {
+        return context;
+    };
+    if !is_valid_traceparent(&traceparent) {
+        tracing::debug!("ignoring malformed TRACEPARENT");
+        return context;
+    }
+    context.insert(META_TRACEPARENT.to_owned(), json!(traceparent));
+    for (env, key) in [("TRACESTATE", META_TRACESTATE), ("BAGGAGE", META_BAGGAGE)] {
+        if let Some(value) = get(env).map(|v| v.trim().to_owned())
+            && !value.is_empty()
+            && value.bytes().all(|b| (0x20..0x7f).contains(&b))
+        {
+            context.insert(key.to_owned(), json!(value));
+        }
+    }
+    context
+}
+
+/// `version-traceid-parentid-flags`, lowercase hex, non-zero ids, version
+/// not `ff` (W3C Trace Context §3.2).
+fn is_valid_traceparent(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    let hex = |s: &str, len: usize| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit());
+    parts.len() >= 4
+        && hex(parts[0], 2)
+        && parts[0] != "ff"
+        && (parts[0] != "00" || parts.len() == 4)
+        && hex(parts[1], 32)
+        && parts[1].bytes().any(|b| b != b'0')
+        && hex(parts[2], 16)
+        && parts[2].bytes().any(|b| b != b'0')
+        && hex(parts[3], 2)
 }
 
 impl ProtocolEngine {
@@ -500,6 +818,7 @@ impl ProtocolEngine {
             client_info: PeerInfo {
                 name: client_name.into(),
                 version: client_version.into(),
+                title: None,
             },
             client_capabilities: ClientCapabilities {
                 roots: Some(CapabilityMarker {}),
@@ -511,6 +830,34 @@ impl ProtocolEngine {
                 ..ClientCapabilities::default()
             },
             log_level: None,
+            trace_context: trace_context_from_env(),
+            accept_language: None,
+        }
+    }
+
+    /// Ask modern servers to answer in these languages (SEP-2792).
+    pub fn with_accept_language(mut self, accept_language: Option<String>) -> Self {
+        self.accept_language = accept_language
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self
+    }
+
+    /// Insert the trace-context `_meta` keys (any protocol era).
+    fn inject_trace_context(&self, request: &mut JsonRpcRequest) {
+        if self.trace_context.is_empty() {
+            return;
+        }
+        let params = request.params.get_or_insert_with(|| json!({}));
+        let Some(meta) = params
+            .as_object_mut()
+            .map(|obj| obj.entry("_meta").or_insert_with(|| json!({})))
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        for (key, value) in &self.trace_context {
+            meta.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
 
@@ -525,6 +872,7 @@ impl ProtocolEngine {
         self.client_info = PeerInfo {
             name: name.into(),
             version: version.into(),
+            title: None,
         };
         self
     }
@@ -596,8 +944,8 @@ impl ProtocolEngine {
         session.protocol_version = negotiated_version;
         session.era = ProtocolEra::Modern;
         session.session_id = None;
+        session.server_info = discover.server_info();
         session.server_capabilities = Some(discover.capabilities);
-        session.server_info = Some(discover.server_info);
         session.initialized = true;
     }
 
@@ -609,6 +957,11 @@ impl ProtocolEngine {
         capabilities
             .extensions
             .insert(TASKS_EXTENSION_ID.to_owned(), json!({}));
+        // Events (SEP-3415): a client MAY declare it to show it understands
+        // the extension; every events/* request is client-initiated.
+        capabilities
+            .extensions
+            .insert(EVENTS_EXTENSION_ID.to_owned(), json!({}));
         capabilities
     }
 
@@ -636,6 +989,10 @@ impl ProtocolEngine {
         if let Some(level) = &self.log_level {
             meta_obj.insert(META_LOG_LEVEL.to_owned(), json!(level));
         }
+        if let Some(languages) = &self.accept_language {
+            meta_obj.insert(META_ACCEPT_LANGUAGE.to_owned(), json!(languages));
+        }
+        self.inject_trace_context(request);
     }
 
     pub fn prepare_operation(
@@ -657,6 +1014,7 @@ impl ProtocolEngine {
 
         let actual_id = request_id + u64::from(!session.initialized);
         let mut request = map_operation_to_request(actual_id, operation)?;
+        self.inject_trace_context(&mut request);
 
         // Inject _meta.progressToken so the server can send targeted progress
         // notifications for this specific request.
@@ -718,6 +1076,7 @@ fn inject_progress_token(request: &mut JsonRpcRequest) {
     let token = match &request.id {
         JsonRpcId::Number(n) => format!("mcp2cli-{}", n),
         JsonRpcId::String(s) => format!("mcp2cli-{}", s),
+        JsonRpcId::Null => return,
     };
     let params = request.params.get_or_insert_with(|| json!({}));
     if let Some(obj) = params.as_object_mut() {
@@ -731,10 +1090,15 @@ fn inject_progress_token(request: &mut JsonRpcRequest) {
 fn map_operation_to_request(request_id: u64, operation: &McpOperation) -> Result<JsonRpcRequest> {
     let id = JsonRpcId::Number(request_id);
     match operation {
-        McpOperation::Discover { category } => Ok(JsonRpcRequest::new(
+        McpOperation::ExtensionRequest { method, .. } => Err(anyhow!(
+            "{} is defined by an MCP extension that requires an MCP 2026-07-28 server; this server negotiated {}",
+            method,
+            MCP_PROTOCOL_VERSION_LEGACY
+        )),
+        McpOperation::Discover { category, cursor } => Ok(JsonRpcRequest::new(
             id,
             discover_method_name(category),
-            None,
+            cursor_params(cursor.as_deref()),
         )),
         McpOperation::InvokeAction {
             capability,
@@ -821,9 +1185,11 @@ fn map_operation_to_request(request_id: u64, operation: &McpOperation) -> Result
             "tasks/cancel",
             Some(json!({ "taskId": task_id })),
         )),
-        McpOperation::DiscoverResourceTemplates => {
-            Ok(JsonRpcRequest::new(id, "resources/templates/list", None))
-        }
+        McpOperation::DiscoverResourceTemplates { cursor } => Ok(JsonRpcRequest::new(
+            id,
+            "resources/templates/list",
+            cursor_params(cursor.as_deref()),
+        )),
     }
 }
 
@@ -845,10 +1211,10 @@ fn map_operation_to_modern_request(
 ) -> Result<JsonRpcRequest> {
     let id = JsonRpcId::Number(request_id);
     match operation {
-        McpOperation::Discover { category } => Ok(JsonRpcRequest::new(
+        McpOperation::Discover { category, cursor } => Ok(JsonRpcRequest::new(
             id,
             discover_method_name(category),
-            None,
+            cursor_params(cursor.as_deref()),
         )),
         McpOperation::InvokeAction {
             capability,
@@ -914,9 +1280,20 @@ fn map_operation_to_modern_request(
             "tasks/cancel",
             Some(json!({ "taskId": task_id })),
         )),
-        McpOperation::DiscoverResourceTemplates => {
-            Ok(JsonRpcRequest::new(id, "resources/templates/list", None))
-        }
+        McpOperation::DiscoverResourceTemplates { cursor } => Ok(JsonRpcRequest::new(
+            id,
+            "resources/templates/list",
+            cursor_params(cursor.as_deref()),
+        )),
+        McpOperation::ExtensionRequest { method, params, .. } => Ok(JsonRpcRequest::new(
+            id,
+            method.clone(),
+            Some(if params.is_null() {
+                json!({})
+            } else {
+                params.clone()
+            }),
+        )),
         McpOperation::SetLoggingLevel { .. } | McpOperation::UnsubscribeResource { .. } => {
             Err(anyhow!(
                 "operation resolves locally on MCP 2026-07-28 servers; use modern_offline_result"
@@ -948,6 +1325,12 @@ fn completion_params(
         params["context"] = Value::Object(ctx.clone());
     }
     params
+}
+
+/// `params` for a paginated list request: `{cursor}` when continuing,
+/// nothing for the first page.
+fn cursor_params(cursor: Option<&str>) -> Option<Value> {
+    cursor.map(|cursor| json!({ "cursor": cursor }))
 }
 
 fn discover_method_name(category: &DiscoveryCategory) -> &'static str {
@@ -1180,11 +1563,15 @@ mod tests {
             DiscoverResult {
                 supported_versions: vec![MCP_PROTOCOL_VERSION_MODERN.to_owned()],
                 capabilities: ServerCapabilities::default(),
-                server_info: PeerInfo {
+                server_info: Some(PeerInfo {
                     name: "modern-server".to_owned(),
                     version: "1.0.0".to_owned(),
-                },
+                    title: None,
+                }),
                 instructions: None,
+                ttl_ms: None,
+                cache_scope: None,
+                meta: None,
             },
         );
         session
@@ -1201,6 +1588,7 @@ mod tests {
                 1,
                 &McpOperation::Discover {
                     category: DiscoveryCategory::Capabilities,
+                    cursor: None,
                 },
             )
             .expect("plan should build");
@@ -1299,6 +1687,7 @@ mod tests {
                 server_info: PeerInfo {
                     name: "demo-server".to_owned(),
                     version: "1.0.0".to_owned(),
+                    title: None,
                 },
                 instructions: None,
             },
@@ -1495,7 +1884,7 @@ mod tests {
             panic!("expected modern outcome");
         };
         assert_eq!(negotiated_version, MCP_PROTOCOL_VERSION_MODERN);
-        assert_eq!(discover.server_info.name, "modern");
+        assert_eq!(discover.server_info().expect("server info").name, "modern");
         assert!(discover.capabilities.tools.is_some());
     }
 
@@ -1658,5 +2047,204 @@ mod tests {
         .expect("state-only result should parse");
         assert!(parsed.input_requests.is_empty());
         assert_eq!(parsed.request_state.as_deref(), Some("blob"));
+    }
+
+    #[test]
+    fn jsonrpc_ids_tolerate_null_missing_and_reencoded_numbers() {
+        let missing: JsonRpcResponse = serde_json::from_value(json!({
+            "jsonrpc": "2.0",
+            "error": { "code": -32700, "message": "Parse error" }
+        }))
+        .expect("id may be omitted on errors");
+        assert!(missing.id.is_null());
+        let float: JsonRpcResponse =
+            serde_json::from_value(json!({ "jsonrpc": "2.0", "id": 7.0, "result": {} }))
+                .expect("float id parses");
+        assert_eq!(float.id, JsonRpcId::Number(7));
+        assert!(JsonRpcId::Number(7).matches(&JsonRpcId::String("7".to_owned())));
+        assert!(!JsonRpcId::Number(7).matches(&JsonRpcId::Number(8)));
+    }
+
+    #[test]
+    fn final_discover_result_carries_server_info_in_meta_and_cache_hints() {
+        let result: DiscoverResult = serde_json::from_value(json!({
+            "resultType": "complete",
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": {},
+            "ttlMs": 5000,
+            "cacheScope": "public",
+            "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "srv", "version": "2" } }
+        }))
+        .expect("final-shape DiscoverResult parses");
+        assert_eq!(result.server_info().expect("server info").name, "srv");
+        // RC-era servers that still put serverInfo at the top level work too.
+        let rc: DiscoverResult = serde_json::from_value(json!({
+            "supportedVersions": ["2026-07-28"],
+            "serverInfo": { "name": "rc", "version": "1" }
+        }))
+        .expect("RC-shape DiscoverResult parses");
+        assert_eq!(rc.server_info().expect("server info").name, "rc");
+    }
+
+    #[test]
+    fn cache_hints_normalize_and_merge_per_spec() {
+        let hints = |value: Value| CacheHints::from_result(&value);
+        assert_eq!(hints(json!({})), None);
+        assert_eq!(
+            hints(json!({ "ttlMs": -5, "cacheScope": "public" })),
+            Some(CacheHints {
+                ttl_ms: 0,
+                private: false
+            })
+        );
+        assert_eq!(
+            hints(json!({ "ttlMs": 1500.9, "cacheScope": "" })),
+            Some(CacheHints {
+                ttl_ms: 1500,
+                private: false
+            })
+        );
+        let merged = CacheHints {
+            ttl_ms: 60_000,
+            private: false,
+        }
+        .merge(CacheHints {
+            ttl_ms: 30_000,
+            private: true,
+        });
+        assert_eq!(
+            merged,
+            CacheHints {
+                ttl_ms: 30_000,
+                private: true
+            }
+        );
+    }
+
+    #[test]
+    fn traceparent_is_validated_before_propagation() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let good = trace_context_from(env(&[
+            (
+                "TRACEPARENT",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            ),
+            ("BAGGAGE", "user=alice"),
+        ]));
+        assert_eq!(good.len(), 2);
+        assert_eq!(good["baggage"], json!("user=alice"));
+        let zero_trace = trace_context_from(env(&[(
+            "TRACEPARENT",
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+        )]));
+        assert!(zero_trace.is_empty());
+        let garbage = trace_context_from(env(&[("TRACEPARENT", "not-a-trace")]));
+        assert!(garbage.is_empty());
+        // tracestate alone (no traceparent) is never sent.
+        assert!(trace_context_from(env(&[("TRACESTATE", "a=b")])).is_empty());
+    }
+
+    #[test]
+    fn rpc_errors_explain_spec_defined_codes() {
+        let error = |code, method: Option<&str>, data: Option<Value>| {
+            McpRpcError::from_error(
+                method,
+                &JsonRpcError {
+                    code,
+                    message: "boom".to_owned(),
+                    data,
+                },
+            )
+            .to_string()
+        };
+        assert!(
+            error(-32022, None, Some(json!({ "supported": ["2026-07-28"] })))
+                .contains("server supports")
+        );
+        assert!(
+            error(
+                -32021,
+                None,
+                Some(json!({ "requiredCapabilities": { "extensions": {} } }))
+            )
+            .contains("client capabilities")
+        );
+        assert!(error(-32602, Some("resources/read"), None).contains("resource not found"));
+        assert!(error(-32002, Some("resources/read"), None).contains("resource not found"));
+        assert!(error(-32602, Some("tasks/get"), None).contains("unknown or expired task"));
+        assert!(!error(-32602, Some("tools/call"), None).contains('('));
+    }
+
+    #[test]
+    fn modern_meta_carries_accept_language_when_configured() {
+        let engine = ProtocolEngine::new(MCP_PROTOCOL_VERSION_LEGACY, "mcp2cli", "0.0.0")
+            .with_accept_language(Some(" de-CH, en;q=0.5 ".to_owned()));
+        let session = modern_session(&engine);
+        let prepared = engine
+            .prepare_operation(&session, 1, &McpOperation::Ping)
+            .expect("ping prepares");
+        let meta = &prepared.request.params.as_ref().unwrap()["_meta"];
+        assert_eq!(meta[META_ACCEPT_LANGUAGE], json!("de-CH, en;q=0.5"));
+        assert!(meta[META_CLIENT_CAPABILITIES]["extensions"][EVENTS_EXTENSION_ID].is_object());
+    }
+
+    #[test]
+    fn extension_requests_need_a_modern_session() {
+        let engine = ProtocolEngine::new(MCP_PROTOCOL_VERSION_LEGACY, "mcp2cli", "0.0.0");
+        let legacy = engine.initial_session();
+        let operation = McpOperation::ExtensionRequest {
+            method: "skills/list".to_owned(),
+            params: json!({}),
+            header_schema: None,
+        };
+        assert!(engine.prepare_operation(&legacy, 1, &operation).is_err());
+        let modern = modern_session(&engine);
+        let prepared = engine
+            .prepare_operation(&modern, 1, &operation)
+            .expect("modern prepares");
+        assert_eq!(prepared.request.method, "skills/list");
+    }
+
+    #[test]
+    fn list_requests_carry_the_cursor_only_when_continuing() {
+        let engine = ProtocolEngine::new(MCP_PROTOCOL_VERSION_LEGACY, "mcp2cli", "0.0.0");
+        let session = modern_session(&engine);
+        let first = engine
+            .prepare_operation(
+                &session,
+                1,
+                &McpOperation::Discover {
+                    category: DiscoveryCategory::Capabilities,
+                    cursor: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            first
+                .request
+                .params
+                .as_ref()
+                .unwrap()
+                .get("cursor")
+                .is_none()
+        );
+        let next = engine
+            .prepare_operation(
+                &session,
+                2,
+                &McpOperation::DiscoverResourceTemplates {
+                    cursor: Some(String::new()),
+                },
+            )
+            .unwrap();
+        assert_eq!(next.request.method, "resources/templates/list");
+        assert_eq!(next.request.params.as_ref().unwrap()["cursor"], json!(""));
     }
 }

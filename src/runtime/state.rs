@@ -126,6 +126,52 @@ pub struct DiscoveryInventoryView {
     pub resource_templates: Option<Vec<Value>>,
     pub prompts: Option<Vec<Value>>,
     pub updated_at: Timestamp,
+    /// Server freshness hints per category (SEP-2549), keyed by category
+    /// name. Absent for legacy servers and snapshots.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub freshness: BTreeMap<String, CategoryFreshness>,
+}
+
+/// When a cached category stops being fresh, per the server's `ttlMs` /
+/// `cacheScope` hints.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CategoryFreshness {
+    pub fresh_until: Timestamp,
+    /// `cacheScope: "private"` — only reusable within the same
+    /// authorization context.
+    #[serde(default)]
+    pub private: bool,
+    /// Fingerprint of the credential the list was fetched with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_context: Option<String>,
+}
+
+impl CategoryFreshness {
+    pub fn from_hints(
+        hints: crate::mcp::protocol::CacheHints,
+        auth_context: Option<String>,
+    ) -> Self {
+        let ttl = i64::try_from(hints.ttl_ms).unwrap_or(i64::MAX);
+        let fresh_until = Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_millis(ttl))
+            .unwrap_or(Timestamp::MAX);
+        Self {
+            fresh_until,
+            private: hints.private,
+            auth_context,
+        }
+    }
+}
+
+impl DiscoveryInventoryView {
+    /// Whether any category is stale per the server's hints: its TTL has
+    /// passed, or it is private and was fetched under different credentials.
+    pub fn stale_per_server(&self, now: Timestamp, auth_context: Option<&str>) -> bool {
+        self.freshness.values().any(|entry| {
+            now >= entry.fresh_until
+                || (entry.private && entry.auth_context.as_deref() != auth_context)
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -300,6 +346,7 @@ impl StateStore {
         app_id: &str,
         category: DiscoveryCategory,
         items: Vec<Value>,
+        freshness: Option<CategoryFreshness>,
     ) -> Result<()> {
         let bytes = {
             let mut state = self.state.lock().await;
@@ -314,9 +361,20 @@ impl StateStore {
                     resource_templates: None,
                     prompts: None,
                     updated_at: Timestamp::now(),
+                    freshness: Default::default(),
                 });
             entry.app_id = app_id.to_owned();
             entry.updated_at = Timestamp::now();
+            match freshness {
+                Some(freshness) => {
+                    entry
+                        .freshness
+                        .insert(category.as_str().to_owned(), freshness);
+                }
+                None => {
+                    entry.freshness.remove(category.as_str());
+                }
+            }
             match category {
                 DiscoveryCategory::Capabilities => entry.tools = Some(items),
                 DiscoveryCategory::Resources => {

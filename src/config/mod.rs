@@ -332,6 +332,13 @@ pub struct ServerConfig {
     /// (legacy handshake, skip the probe).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<String>,
+    /// Preferred languages for server-generated text, in `Accept-Language`
+    /// syntax (e.g. `de-CH, de;q=0.9, en;q=0.5`). Sent to MCP 2026-07-28
+    /// servers as `_meta["io.modelcontextprotocol/acceptLanguage"]`
+    /// (SEP-2792). Unset by default — mcp2cli never infers it from the
+    /// environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_language: Option<String>,
 }
 
 impl ServerConfig {
@@ -368,6 +375,7 @@ impl Default for ServerConfig {
             endpoint: Some("https://demo.invalid/mcp".to_owned()),
             stdio: StdioServerConfig::default(),
             protocol_version: None,
+            accept_language: None,
         }
     }
 }
@@ -435,6 +443,16 @@ pub struct DiscoveryConfig {
     /// seconds. A failed refresh keeps the stale list. Default: never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_seconds: Option<u64>,
+    /// Honor the server's cache hints (`ttlMs` / `cacheScope`, MCP
+    /// 2026-07-28 SEP-2549) when `ttl_seconds` is not set: a stale list is
+    /// re-fetched before running a command, and a private list is never
+    /// reused under different credentials. Default: true.
+    #[serde(default = "default_discovery_server_ttl")]
+    pub server_ttl: bool,
+}
+
+fn default_discovery_server_ttl() -> bool {
+    true
 }
 
 impl DiscoveryConfig {
@@ -449,6 +467,7 @@ impl Default for DiscoveryConfig {
             auto: default_discovery_auto(),
             snapshot: None,
             ttl_seconds: None,
+            server_ttl: default_discovery_server_ttl(),
         }
     }
 }
@@ -470,6 +489,9 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "complete",
     "subscribe",
     "unsubscribe",
+    "watch",
+    "skills",
+    "events",
     "tool",
     "resource",
     "prompt",
@@ -995,7 +1017,7 @@ pub fn validate_config_name(name: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn test_tempdir() -> tempfile::TempDir {
@@ -1078,7 +1100,7 @@ mod tests {
     /// test threads.
     static TELEMETRY_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn telemetry_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn telemetry_env_lock() -> std::sync::MutexGuard<'static, ()> {
         TELEMETRY_ENV
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
