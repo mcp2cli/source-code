@@ -37,8 +37,13 @@ mcp2cli bridges that gap:
 ### Install
 
 ```bash
-cargo install --path .
+npm install -g @mcp2cli-dev/cli         # prebuilt binary, Linux + macOS
+cargo install mcp2cli --locked          # from crates.io
+curl -fsSL https://mcp2cli.dev/install.sh | sh
 ```
+
+From a checkout: `cargo install --path .`. More options in the
+[install guide](docs/files/INSTALL.md).
 
 ### Option A: Ad-hoc — zero config
 
