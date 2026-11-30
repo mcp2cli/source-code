@@ -1,3 +1,13 @@
+## 0.2.2 (2026-11-30)
+
+### Fixes
+
+- **npm:** publish the runtime as @mcp2cli-dev/cli
+
+### ❤️ Thank You
+
+- Andrii Tsok
+
 ## 0.2.1 (2026-11-29)
 
 ### Fixes
