@@ -202,7 +202,7 @@ jobs:
 
   publish-npm:
     # Same gate as the crate: every target must have built. npm versions are
-    # immutable too, and the `mcp2cli` package pins its per-platform binary
+    # immutable too, and the `@mcp2cli-dev/cli` package pins its per-platform binary
     # packages at this exact version — a partial set would install on some
     # platforms and fail on others.
     needs: [plan, build]

@@ -1,15 +1,15 @@
-# mcp2cli
+# @mcp2cli-dev/cli
 
 Turn any [MCP](https://modelcontextprotocol.io) server into a native command-line
 application. This package installs the prebuilt `mcp2cli` binary for your
 platform — no Rust toolchain, no download at install time.
 
 ```sh
-npm install -g mcp2cli
+npm install -g @mcp2cli-dev/cli
 mcp2cli --stdio "npx -y @modelcontextprotocol/server-everything" echo --message hi
 
 # or without installing
-npx mcp2cli --help
+npx @mcp2cli-dev/cli --help
 ```
 
 Documentation: <https://mcp2cli.dev>
@@ -22,7 +22,7 @@ runtime from its own `bin` script:
 ```js
 #!/usr/bin/env node
 const path = require("node:path");
-const { run } = require("mcp2cli");
+const { run } = require("@mcp2cli-dev/cli");
 
 run({
   name: "email",

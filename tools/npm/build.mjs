@@ -70,6 +70,10 @@ function writeJson(path, value) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+// npm refuses the unscoped name `mcp2cli` (too close to `cp-cli`). The
+// command it installs is still `mcp2cli`.
+const MAIN_PACKAGE = "@mcp2cli-dev/cli";
+
 function buildPlatformPackage(platform, binary, args) {
   const name = `@mcp2cli-dev/${platform.key}`;
   const dir = join(args.out, platform.key);
@@ -80,7 +84,7 @@ function buildPlatformPackage(platform, binary, args) {
   writeFileSync(
     join(dir, "README.md"),
     `# ${name}\n\nThe mcp2cli binary for ${platform.os} ${platform.cpu} (\`${platform.target}\`).\n\n` +
-      `Install [\`mcp2cli\`](https://www.npmjs.com/package/mcp2cli) instead — it depends on the right\n` +
+      `Install [\`@mcp2cli-dev/cli\`](https://www.npmjs.com/package/@mcp2cli-dev/cli) instead — it depends on the right\n` +
       `binary package for your platform.\n`
   );
   writeJson(join(dir, "package.json"), {
@@ -93,7 +97,7 @@ function buildPlatformPackage(platform, binary, args) {
     os: [platform.os],
     cpu: [platform.cpu],
     files: ["bin", "LICENSE", "README.md"],
-    // No "bin" entry: the launcher in the `mcp2cli` package is the command.
+    // No "bin" entry: the launcher in the `@mcp2cli-dev/cli` package is the command.
     // This package is only a carrier for the file.
     publishConfig: { access: "public" },
   });
@@ -106,7 +110,7 @@ function buildMainPackage(platforms, args) {
   cpSync(join(HERE, "templates", "mcp2cli"), dir, { recursive: true });
   copyFileSync(join(REPO, "LICENSE"), join(dir, "LICENSE"));
   writeJson(join(dir, "package.json"), {
-    name: "mcp2cli",
+    name: MAIN_PACKAGE,
     version: args.version,
     description: "Turn any MCP server into a native command-line application",
     keywords: ["mcp", "model-context-protocol", "cli", "ai", "agents"],
@@ -121,7 +125,7 @@ function buildMainPackage(platforms, args) {
     optionalDependencies: Object.fromEntries(platforms.map(({ name }) => [name, args.version])),
     publishConfig: { access: "public" },
   });
-  return { name: "mcp2cli", dir };
+  return { name: MAIN_PACKAGE, dir };
 }
 
 const args = parseArgs(process.argv.slice(2));
