@@ -6,18 +6,18 @@ it and publishes the result; nothing here is a workspace package.
 
 | Package | Contents |
 |---------|----------|
-| `mcp2cli` | The launcher (`bin/mcp2cli.js`) and the `run()` / `binaryPath()` API in `lib/`. No binary |
+| `@mcp2cli-dev/cli` | The launcher (`bin/mcp2cli.js`) and the `run()` / `binaryPath()` API in `lib/`. No binary |
 | `@mcp2cli-dev/linux-x64`, `@mcp2cli-dev/linux-arm64` | The static musl binary |
 | `@mcp2cli-dev/darwin-x64`, `@mcp2cli-dev/darwin-arm64` | The native macOS binary |
 
-`mcp2cli` lists the four platform packages as `optionalDependencies` pinned to
+`@mcp2cli-dev/cli` lists the four platform packages as `optionalDependencies` pinned to
 its own version; their `os`/`cpu` fields make npm install exactly one. There is
 no postinstall script and no download at install time.
 
 Linux ships the musl builds on purpose: the glibc builds require whatever glibc
 the CI runner had, which excludes older distributions.
 
-CLIs scaffolded by `mcp2cli package init` depend on the `mcp2cli` package and
+CLIs scaffolded by `mcp2cli package init` depend on the `@mcp2cli-dev/cli` package and
 call `run()` from their own `bin` script, so its API in
 `templates/mcp2cli/lib/index.js` is public — keep `index.d.ts` in step.
 
@@ -30,7 +30,7 @@ node tools/npm/build.mjs --version 0.0.0-dev --out /tmp/npm-dist \
 (cd /tmp/npm-dist/linux-x64 && npm pack) && (cd /tmp/npm-dist/mcp2cli && npm pack)
 ```
 
-Install both tarballs into a scratch project and run `npx mcp2cli --version`.
+Install both tarballs into a scratch project and run `npx @mcp2cli-dev/cli --version`.
 
 ## Publishing
 

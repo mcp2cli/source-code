@@ -1,6 +1,6 @@
 "use strict";
 
-// The `mcp2cli` npm package: locates the native mcp2cli binary that npm
+// The `@mcp2cli-dev/cli` npm package: locates the native mcp2cli binary that npm
 // installed for this platform and runs it.
 //
 // The binary ships in one small package per platform (`@mcp2cli-dev/linux-x64`, …),

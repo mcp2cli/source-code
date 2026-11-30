@@ -13,7 +13,7 @@
 //!   `MCP2CLI_CONFIG` pointing at the two files above.
 //!
 //! The launcher is the only target-specific part: [`PackageTarget::Npm`] emits
-//! an npm package whose `bin` resolves the binary through the `mcp2cli` npm
+//! an npm package whose `bin` resolves the binary through the `@mcp2cli-dev/cli` npm
 //! package; [`PackageTarget::Shell`] emits a POSIX script for anything that
 //! installs files and already has `mcp2cli` on `PATH` (Homebrew, a tarball, a
 //! container image).
@@ -43,6 +43,10 @@ use crate::{
 /// File name of the snapshot inside a package, and the value of
 /// `discovery.snapshot` in the packaged config.
 pub const SNAPSHOT_FILE_NAME: &str = "inventory.json";
+
+/// The npm package that carries the runtime for npm-published CLIs. npm refuses
+/// the unscoped name `mcp2cli`; the command it installs is still `mcp2cli`.
+pub const NPM_RUNTIME_PACKAGE: &str = "@mcp2cli-dev/cli";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageTarget {
@@ -498,7 +502,10 @@ fn npm_package_json(
                 config_file, SNAPSHOT_FILE_NAME
             ),
         )]),
-        dependencies: BTreeMap::from([("mcp2cli", format!("^{}", env!("CARGO_PKG_VERSION")))]),
+        dependencies: BTreeMap::from([(
+            NPM_RUNTIME_PACKAGE,
+            format!("^{}", env!("CARGO_PKG_VERSION")),
+        )]),
         engines: BTreeMap::from([("node", ">=18")]),
     };
     let mut json =
@@ -512,10 +519,10 @@ fn npm_launcher(name: &str, config_file: &str) -> String {
         r#"#!/usr/bin/env node
 "use strict";
 
-// Launcher for the `{name}` CLI. The `mcp2cli` package resolves the native
+// Launcher for the `{name}` CLI. The `{NPM_RUNTIME_PACKAGE}` package resolves the native
 // runtime for this platform; this file only tells it who it is running as.
 const path = require("node:path");
-const {{ run }} = require("mcp2cli");
+const {{ run }} = require("{NPM_RUNTIME_PACKAGE}");
 const pkg = require("../package.json");
 
 run({{
@@ -678,7 +685,9 @@ mod tests {
         .expect("package.json should be JSON");
         assert_eq!(package["name"], "@acme/email-cli");
         assert_eq!(package["bin"]["email"], "bin/email.js");
-        assert!(package["dependencies"]["mcp2cli"].is_string());
+        assert!(package["dependencies"][NPM_RUNTIME_PACKAGE].is_string());
+        let launcher = fs::read_to_string(out.join("bin/email.js")).expect("launcher should exist");
+        assert!(launcher.contains(&format!("require(\"{NPM_RUNTIME_PACKAGE}\")")));
         assert!(out.join("bin/email.js").exists());
     }
 

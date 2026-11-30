@@ -217,7 +217,7 @@ mcp2cli package snapshot [--from <CONFIG> | --config <FILE>] [--out inventory.js
 
 ```text
 email-cli/
-├── package.json      bin: { "email": "bin/email.js" }, depends on "mcp2cli"
+├── package.json      bin: { "email": "bin/email.js" }, depends on "@mcp2cli-dev/cli"
 ├── bin/email.js      the launcher
 ├── email.yaml        server binding + branding + profile
 ├── inventory.json    command list snapshot
@@ -229,13 +229,13 @@ The launcher is five lines:
 ```js
 #!/usr/bin/env node
 const path = require("node:path");
-const { run } = require("mcp2cli");
+const { run } = require("@mcp2cli-dev/cli");
 const pkg = require("../package.json");
 
 run({ name: "email", config: path.join(__dirname, "..", "email.yaml"), version: pkg.version });
 ```
 
-The [`mcp2cli`](https://www.npmjs.com/package/mcp2cli) npm package resolves the native runtime. It carries no binary itself: the binaries live in `@mcp2cli-dev/linux-x64`, `@mcp2cli-dev/linux-arm64`, `@mcp2cli-dev/darwin-x64` and `@mcp2cli-dev/darwin-arm64`, each marked with `os`/`cpu` and listed as an optional dependency, so npm installs exactly one. There is no postinstall script and no download at install time — it works behind a proxy and in locked-down CI.
+The [`@mcp2cli-dev/cli`](https://www.npmjs.com/package/@mcp2cli-dev/cli) npm package resolves the native runtime. It carries no binary itself: the binaries live in `@mcp2cli-dev/linux-x64`, `@mcp2cli-dev/linux-arm64`, `@mcp2cli-dev/darwin-x64` and `@mcp2cli-dev/darwin-arm64`, each marked with `os`/`cpu` and listed as an optional dependency, so npm installs exactly one. There is no postinstall script and no download at install time — it works behind a proxy and in locked-down CI.
 
 The Linux binaries are statically linked (musl), so they run on every distribution, including Alpine and hosts with an old glibc.
 
