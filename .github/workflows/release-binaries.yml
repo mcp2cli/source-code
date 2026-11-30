@@ -210,33 +210,22 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # npm provenance
+      id-token: write # npm trusted publishing (OIDC) + provenance
     steps:
-      - name: Check for an npm token
-        id: gate
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "${NPM_TOKEN}" ]; then
-            echo "::notice::NPM_TOKEN is not configured — skipping the npm publish."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v7
-        if: steps.gate.outputs.enabled == 'true'
         with:
           ref: ${{ needs.plan.outputs.tag }}
 
       - uses: actions/setup-node@v7
-        if: steps.gate.outputs.enabled == 'true'
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      # Trusted publishing needs npm >= 11.5.1; Node 22 bundles npm 10.
+      - name: npm CLI for trusted publishing
+        run: npm install -g npm@11.6.2
+
       - name: Download release archives
-        if: steps.gate.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -251,7 +240,6 @@ jobs:
             --pattern '*-apple-darwin.tar.xz'
 
       - name: Assemble packages
-        if: steps.gate.outputs.enabled == 'true'
         run: |
           set -euo pipefail
           node tools/npm/build.mjs \
@@ -260,9 +248,9 @@ jobs:
             --out npm-dist | tee packages.tsv
 
       - name: Publish (idempotent)
-        if: steps.gate.outputs.enabled == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # No token: npm exchanges this job's GitHub OIDC identity for a
+        # short-lived publish credential. Each package must list this repo
+        # and workflow (release-binaries.yml) as a trusted publisher on npm.
         run: |
           set -euo pipefail
           VERSION="${{ needs.plan.outputs.version }}"
