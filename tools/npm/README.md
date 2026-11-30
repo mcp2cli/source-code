@@ -37,7 +37,7 @@ Install both tarballs into a scratch project and run `npx @mcp2cli-dev/cli --ver
 Requires the npm organization `mcp2cli-dev` (for the `@mcp2cli-dev/*` scope). The
 `Publish to npm` job in `.github/workflows/release-binaries.yml` uses npm
 trusted publishing (GitHub OIDC): no token is stored. Each of the five packages
-(`mcp2cli`, `@mcp2cli-dev/linux-x64`, `@mcp2cli-dev/linux-arm64`,
+(`@mcp2cli-dev/cli`, `@mcp2cli-dev/linux-x64`, `@mcp2cli-dev/linux-arm64`,
 `@mcp2cli-dev/darwin-x64`, `@mcp2cli-dev/darwin-arm64`) must list repository
 `mcp2cli/source-code` and workflow `release-binaries.yml` as a trusted publisher.
 Trusted publishers can only be added to packages that exist, so a brand-new
