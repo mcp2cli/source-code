@@ -26,6 +26,14 @@ six target triples in parallel, tars them, sha256-sums them, and
 uploads the artifacts plus an aggregated `SHA256SUMS` file to the
 release.
 
+Once every target has built, the same workflow publishes the crate to
+crates.io and the npm packages (`@mcp2cli-dev/cli` plus one
+`@mcp2cli-dev/<os>-<cpu>` package per platform; see `tools/npm/README.md`).
+npm publishing uses trusted publishing: the job's GitHub OIDC identity is
+the credential, every version carries provenance, and the packages refuse
+token publishes. Both publish steps skip versions that already exist, so the
+workflow can be re-run with `gh workflow run release-binaries.yml -f tag=vX.Y.Z`.
+
 `site/public/install.sh` discovers the newest tag via
 `https://github.com/mcp2cli/source-code/releases/latest` and
 pulls the matching archive.
