@@ -42,9 +42,27 @@ MCP server:
 Read https://mcp2cli.dev/SKILL.md and set up a cli for my mcp server
 ```
 
-### 3. With `cargo`
+### 3. With npm
 
-If you already have a Rust toolchain:
+```bash
+npm install -g @mcp2cli-dev/cli
+# or run it once without installing
+npx --package @mcp2cli-dev/cli mcp2cli --help
+```
+
+The npm package ships the prebuilt binary for Linux (x64, arm64; static musl)
+and macOS (x64, arm64). No Rust toolchain, no postinstall script, no download
+at install time; every package is published from CI with npm provenance.
+
+### 4. With `cargo`
+
+If you already have a Rust toolchain, install the released crate:
+
+```bash
+cargo install mcp2cli --locked
+```
+
+or the latest `main`:
 
 ```bash
 cargo install --git https://github.com/mcp2cli/source-code --locked

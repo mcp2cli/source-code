@@ -80,6 +80,24 @@ conventions for setting up named configs and aliases.
 
 ---
 
+## Install with npm (no Rust toolchain)
+
+```bash
+npm install -g @mcp2cli-dev/cli
+# or run it once without installing
+npx --package @mcp2cli-dev/cli mcp2cli --help
+```
+
+The npm package ships the prebuilt binary for Linux (x64, arm64; static musl)
+and macOS (x64, arm64). No Rust toolchain, no postinstall script, no download
+at install time; every package is published from CI with npm provenance.
+
+## Install from crates.io
+
+```bash
+cargo install mcp2cli --locked
+```
+
 ## Install from source (manual)
 
 Prefer to do it by hand, or need to build from a local checkout?
