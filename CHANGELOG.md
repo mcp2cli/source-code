@@ -1,3 +1,17 @@
+## 0.2.3 (2026-12-01)
+
+### Fixes
+
+- **deps:** update sha2 to 0.11.3
+
+### Docs
+
+- install from npm (@mcp2cli-dev/cli) and crates.io
+
+### ❤️ Thank You
+
+- Andrii Tsok
+
 ## 0.2.2 (2026-11-30)
 
 ### Fixes
