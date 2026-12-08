@@ -1,6 +1,7 @@
 # MCP Extensions: Skills, Events, and Watch
 
-MCP 2026-07-28 servers can declare official **extensions** in `server/discover`.
+MCP servers can declare official **extensions** in their capabilities — in
+`server/discover` on MCP 2026-07-28, or in the `initialize` result on 2025-11-25.
 mcp2cli ships built-in commands for the ones a command line can use:
 
 | Command | Extension | What it does |
@@ -9,8 +10,10 @@ mcp2cli ships built-in commands for the ones a command line can use:
 | `events …` | Events (`io.modelcontextprotocol/events`, SEP-3415) | Poll, stream, or webhook-subscribe to server events |
 | `watch` | core `subscriptions/listen` | Keep a notification stream open (list changes, resource updates, task status) |
 
-All three need an MCP 2026-07-28 server. mcp2cli only calls an extension's methods
-after the server declares it; otherwise the command explains what is missing. The
+`skills` and the request-style `events` commands work with either revision; `watch`
+and `events stream` hold a stream open and need an MCP 2026-07-28 server. mcp2cli
+only calls an extension's methods after the server declares it; otherwise the
+command explains what is missing. The
 [Tasks extension](background-jobs.md) is covered separately.
 
 ---

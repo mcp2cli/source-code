@@ -5,9 +5,19 @@ Requires the classic initialize handshake and answers unknown
 pre-initialize methods (like the modern `server/discover` probe) with a
 plain method-not-found error, which must drive mcp2cli's fallback to the
 legacy handshake. Used by tests/protocol_versions.rs.
+
+With FAKE_LEGACY_SKILLS=1 it also declares the Skills extension in its
+initialize capabilities and serves `skills/list` only (no `skills/get`),
+the way a 2025-11-25 server can carry an extension.
 """
+import hashlib
 import json
+import os
 import sys
+
+SKILLS = bool(os.environ.get("FAKE_LEGACY_SKILLS"))
+SKILL_URI = "skill://legacy/notes/SKILL.md"
+SKILL_MD = "---\nname: notes\ndescription: Take notes\n---\n# Notes\n"
 
 
 def send(obj):
@@ -44,7 +54,10 @@ for line in sys.stdin:
             mid,
             {
                 "protocolVersion": "2025-11-25",
-                "capabilities": {"tools": {}, "logging": {}},
+                "capabilities": dict(
+                    {"tools": {}, "logging": {}},
+                    **({"extensions": {"io.modelcontextprotocol/skills": {}}} if SKILLS else {}),
+                ),
                 "serverInfo": {"name": "fake-legacy-server", "version": "1.0.0"},
             },
         )
@@ -67,6 +80,28 @@ for line in sys.stdin:
         )
     elif method == "resources/list":
         ok(mid, {"resources": []})
+    elif method == "skills/list" and SKILLS:
+        body = SKILL_MD.encode()
+        ok(
+            mid,
+            {
+                "skills": [
+                    {
+                        "uri": SKILL_URI,
+                        "frontmatter": {"name": "notes", "description": "Take notes"},
+                        "resources": [
+                            {
+                                "uri": SKILL_URI,
+                                "size": len(body),
+                                "digest": "sha256:" + hashlib.sha256(body).hexdigest(),
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+    elif method == "resources/read" and SKILLS and params.get("uri") == SKILL_URI:
+        ok(mid, {"contents": [{"uri": SKILL_URI, "mimeType": "text/markdown", "text": SKILL_MD}]})
     elif method == "prompts/list":
         ok(mid, {"prompts": []})
     elif method == "tools/call":

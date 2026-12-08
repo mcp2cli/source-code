@@ -95,6 +95,15 @@ const MAX_MRTR_ROUNDS: usize = 8;
 /// Upper bound on pages followed for one paginated list (matches rmcp).
 const MAX_LIST_PAGES: usize = 100;
 
+/// How long to wait before resuming a closed SSE response stream when the
+/// server never sent a `retry` field.
+const DEFAULT_SSE_RETRY: Duration = Duration::from_secs(1);
+/// Resumption attempts for one SSE response stream before giving up.
+const MAX_SSE_RECONNECTS: usize = 5;
+/// How long opening the standalone `GET` stream may take before the
+/// operation proceeds without it.
+const STANDALONE_STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Tasks-extension polling bounds (`pollIntervalMs` is clamped into
 /// this range; the outer operation timeout still governs the total wait).
 const DEFAULT_TASK_POLL_MS: u64 = 1_000;
@@ -1289,18 +1298,283 @@ impl StreamableHttpMcpClient {
     ) -> Result<HttpJsonRpcResponse> {
         let bytes = serde_json::to_vec(request)
             .map_err(|error| anyhow!("failed to serialize JSON-RPC request: {}", error))?;
-        let http_response = self
-            .send_http_message(&bytes, &WireHeaders::legacy(session, session.initialized))
+        let raw = self
+            .send_with_auth(
+                Method::POST,
+                Some(&bytes),
+                &WireHeaders::legacy(session, session.initialized),
+                None,
+            )
             .await?;
-        let session_id = http_response.session_id.clone();
-        let protocol_version = http_response.protocol_version.clone();
-        let response = http_response.into_jsonrpc_response(handler)?;
+        let header = |name: &str| {
+            raw.headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned)
+        };
+        let session_id = header("mcp-session-id");
+        let protocol_version = header("mcp-protocol-version");
+        let content_type = header(header::CONTENT_TYPE.as_str());
+
+        if raw.status() == StatusCode::OK
+            && content_type
+                .as_deref()
+                .is_some_and(|value| value.starts_with("text/event-stream"))
+        {
+            // Read the stream as it arrives: the server may ask us something
+            // (elicitation, sampling, roots) before it can answer, and may
+            // close the stream and expect us to resume it.
+            let mut reply_session = session.clone();
+            if session_id.is_some() {
+                reply_session.session_id = session_id.clone();
+            }
+            let response = self
+                .read_legacy_stream(raw.into_body(), &request.id, &reply_session, handler)
+                .await?;
+            return Ok(HttpJsonRpcResponse {
+                response,
+                session_id,
+                protocol_version,
+            });
+        }
+
+        let status = raw.status();
+        let body = raw
+            .into_body()
+            .collect()
+            .await
+            .map_err(|error| anyhow!("failed to read streamable HTTP response body: {}", error))?
+            .to_bytes();
+        let response = HttpTransportResponse {
+            status,
+            content_type,
+            body,
+        }
+        .into_jsonrpc_response(handler)?;
 
         Ok(HttpJsonRpcResponse {
             response,
             session_id,
             protocol_version,
         })
+    }
+
+    /// Read a legacy (2025-11-25) SSE response stream until the response to
+    /// `expected` arrives.
+    ///
+    /// Server→client requests on the stream are answered by POSTing the
+    /// response back; notifications go to the handler. If the server closes
+    /// the stream before answering — a graceful close it will resume, or a
+    /// dropped connection — the client waits the last `retry` interval the
+    /// server sent and reconnects with `GET` + `Last-Event-ID` (SEP-1699),
+    /// a bounded number of times.
+    async fn read_legacy_stream(
+        &self,
+        body: hyper::body::Incoming,
+        expected: &JsonRpcId,
+        session: &McpClientSession,
+        handler: Option<&OperationMessageHandler>,
+    ) -> Result<JsonRpcResponse> {
+        let mut body = body;
+        let mut parser = SseParser::default();
+        let mut last_event_id: Option<String> = None;
+        let mut retry = DEFAULT_SSE_RETRY;
+        let mut reconnects = 0;
+        loop {
+            match body.frame().await {
+                Some(Ok(frame)) => {
+                    let Some(data) = frame.data_ref() else {
+                        continue;
+                    };
+                    for event in parser.push(data) {
+                        if let Some(id) = event.id {
+                            last_event_id = Some(id);
+                        }
+                        if let Some(ms) = event.retry {
+                            retry = Duration::from_millis(ms);
+                        }
+                        if let Some(response) = self
+                            .handle_legacy_event(&event.data, expected, session, handler)
+                            .await?
+                        {
+                            return Ok(response);
+                        }
+                    }
+                    continue;
+                }
+                Some(Err(error)) => {
+                    tracing::debug!(%error, "legacy SSE stream interrupted");
+                }
+                None => {}
+            }
+            // The stream ended (or broke) without our response: resume it.
+            if reconnects >= MAX_SSE_RECONNECTS {
+                return Err(anyhow!(
+                    "the server closed the response stream before answering and did not resume it after {} reconnection attempt(s)",
+                    reconnects
+                ));
+            }
+            reconnects += 1;
+            sleep(retry).await;
+            let resumed = self
+                .send_with_auth(
+                    Method::GET,
+                    None,
+                    &WireHeaders::legacy(session, true),
+                    last_event_id.as_deref(),
+                )
+                .await?;
+            if resumed.status() != StatusCode::OK {
+                return Err(anyhow!(
+                    "the server closed the response stream before answering, and resuming it failed with HTTP {}",
+                    resumed.status()
+                ));
+            }
+            body = resumed.into_body();
+            parser = SseParser::default();
+        }
+    }
+
+    /// Act on one SSE `data` payload of a legacy stream. Returns the
+    /// JSON-RPC response when it is the one `expected`.
+    async fn handle_legacy_event(
+        &self,
+        data: &str,
+        expected: &JsonRpcId,
+        session: &McpClientSession,
+        handler: Option<&OperationMessageHandler>,
+    ) -> Result<Option<JsonRpcResponse>> {
+        let Ok(value) = serde_json::from_str::<Value>(data) else {
+            return Ok(None);
+        };
+        let method = value.get("method").and_then(Value::as_str);
+        match (method, value.get("id").is_some()) {
+            (Some(method), false) => {
+                if let Some(handler) = handler {
+                    handler.handle_notification(method, value.get("params"));
+                }
+                Ok(None)
+            }
+            (Some(_), true) => {
+                self.answer_server_request(value, session, handler).await?;
+                Ok(None)
+            }
+            (None, _) => {
+                let mut response: JsonRpcResponse =
+                    serde_json::from_value(value).map_err(|error| {
+                        anyhow!("failed to decode JSON-RPC response from SSE: {}", error)
+                    })?;
+                if response.id.matches(expected) {
+                    return Ok(Some(response));
+                }
+                // A JSON-RPC error without an id answers the request in flight.
+                if response.id.is_null() && response.error.is_some() {
+                    response.id = expected.clone();
+                    return Ok(Some(response));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Answer a server→client request (elicitation, sampling, roots) by
+    /// POSTing the response to the MCP endpoint (2025-11-25 Streamable HTTP).
+    async fn answer_server_request(
+        &self,
+        value: Value,
+        session: &McpClientSession,
+        handler: Option<&OperationMessageHandler>,
+    ) -> Result<()> {
+        let request: JsonRpcRequest = serde_json::from_value(value)
+            .map_err(|error| anyhow!("failed to decode server request: {}", error))?;
+        let response = match handler {
+            Some(handler) => handler.handle_request(&request)?,
+            None => JsonRpcResponse {
+                jsonrpc: "2.0".to_owned(),
+                id: request.id.clone(),
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32601,
+                    message: format!("{} is not supported here", request.method),
+                    data: None,
+                }),
+            },
+        };
+        let bytes = serde_json::to_vec(&response)
+            .map_err(|error| anyhow!("failed to serialize server→client response: {}", error))?;
+        let reply = self
+            .send_http_message(&bytes, &WireHeaders::legacy(session, true))
+            .await?;
+        if !reply.status.is_success() {
+            tracing::warn!(status = %reply.status, method = %request.method, "server rejected the response to its request");
+        }
+        Ok(())
+    }
+
+    /// Open the standalone `GET` SSE stream (2025-11-25 Streamable HTTP),
+    /// which carries server requests and notifications not tied to a client
+    /// request — an elicitation a tool raises through the server's own
+    /// channel, for example. Opened *before* the request it accompanies, so
+    /// nothing the server sends on it in the meantime is lost. Servers that
+    /// do not offer the stream answer `405`; that, an error or a slow answer
+    /// just means there is no stream to listen on.
+    async fn open_standalone(&self, session: &McpClientSession) -> Option<hyper::body::Incoming> {
+        let opened = tokio::time::timeout(
+            STANDALONE_STREAM_OPEN_TIMEOUT,
+            self.send_with_auth(Method::GET, None, &WireHeaders::legacy(session, true), None),
+        )
+        .await;
+        match opened {
+            Ok(Ok(response)) if response.status() == StatusCode::OK => Some(response.into_body()),
+            Ok(Ok(response)) => {
+                tracing::debug!(status = %response.status(), "server offers no standalone SSE stream");
+                None
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "failed to open the standalone SSE stream");
+                None
+            }
+            Err(_) => {
+                tracing::debug!("the standalone SSE stream did not open in time");
+                None
+            }
+        }
+    }
+
+    /// Serve the standalone stream: answer its requests, deliver its
+    /// notifications. Returns when the server closes it; callers race it
+    /// against the operation and drop it once that is done.
+    async fn serve_standalone(
+        &self,
+        body: hyper::body::Incoming,
+        session: &McpClientSession,
+        handler: &OperationMessageHandler,
+    ) {
+        let mut body = body;
+        let mut parser = SseParser::default();
+        while let Some(Ok(frame)) = body.frame().await {
+            let Some(data) = frame.data_ref() else {
+                continue;
+            };
+            for event in parser.push(data) {
+                let Ok(value) = serde_json::from_str::<Value>(&event.data) else {
+                    continue;
+                };
+                let Some(method) = value.get("method").and_then(Value::as_str) else {
+                    continue;
+                };
+                if value.get("id").is_some() {
+                    if let Err(error) = self
+                        .answer_server_request(value, session, Some(handler))
+                        .await
+                    {
+                        tracing::warn!(%error, "failed to answer a request from the standalone stream");
+                    }
+                } else {
+                    handler.handle_notification(method, value.get("params"));
+                }
+            }
+        }
     }
 
     /// Send a modern (MCP 2026-07-28) request: no session header, required
@@ -1350,24 +1624,9 @@ impl StreamableHttpMcpClient {
         body: &[u8],
         wire_headers: &WireHeaders,
     ) -> Result<HttpTransportResponse> {
-        let mut response = self.dispatch_http_request(body, wire_headers).await?;
-        // 401 → refresh once; 403 insufficient_scope → step-up (bounded).
-        let mut attempt = 0;
-        while let Some(auth) = &self.auth {
-            let challenge = response
-                .headers()
-                .get(header::WWW_AUTHENTICATE)
-                .and_then(|value| value.to_str().ok())
-                .map(ToOwned::to_owned);
-            if !auth
-                .recover(response.status().as_u16(), challenge.as_deref(), attempt)
-                .await?
-            {
-                break;
-            }
-            attempt += 1;
-            response = self.dispatch_http_request(body, wire_headers).await?;
-        }
+        let response = self
+            .send_with_auth(Method::POST, Some(body), wire_headers, None)
+            .await?;
         let status = response.status();
         let headers = response.headers().clone();
         let body = response
@@ -1383,16 +1642,42 @@ impl StreamableHttpMcpClient {
                 .get(header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .map(ToOwned::to_owned),
-            session_id: headers
-                .get("mcp-session-id")
-                .and_then(|value| value.to_str().ok())
-                .map(ToOwned::to_owned),
-            protocol_version: headers
-                .get("mcp-protocol-version")
-                .and_then(|value| value.to_str().ok())
-                .map(ToOwned::to_owned),
             body,
         })
+    }
+
+    /// Issue a request and recover from auth failures: 401 → refresh once;
+    /// 403 `insufficient_scope` → step-up (bounded). Returns the raw hyper
+    /// response with its body unread.
+    async fn send_with_auth(
+        &self,
+        method: Method,
+        body: Option<&[u8]>,
+        wire_headers: &WireHeaders,
+        last_event_id: Option<&str>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>> {
+        let mut response = self
+            .dispatch(method.clone(), body, wire_headers, last_event_id)
+            .await?;
+        let mut attempt = 0;
+        while let Some(auth) = &self.auth {
+            let challenge = response
+                .headers()
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned);
+            if !auth
+                .recover(response.status().as_u16(), challenge.as_deref(), attempt)
+                .await?
+            {
+                break;
+            }
+            attempt += 1;
+            response = self
+                .dispatch(method.clone(), body, wire_headers, last_event_id)
+                .await?;
+        }
+        Ok(response)
     }
 
     /// Issue the POST and return the raw hyper response (body unread).
@@ -1403,11 +1688,33 @@ impl StreamableHttpMcpClient {
         body: &[u8],
         wire_headers: &WireHeaders,
     ) -> Result<hyper::Response<hyper::body::Incoming>> {
+        self.dispatch(Method::POST, Some(body), wire_headers, None)
+            .await
+    }
+
+    /// Issue one HTTP request to the MCP endpoint. `POST` carries a JSON-RPC
+    /// message; `GET` (no body) opens or resumes an SSE stream, with
+    /// `Last-Event-ID` when resuming.
+    async fn dispatch(
+        &self,
+        method: Method,
+        body: Option<&[u8]>,
+        wire_headers: &WireHeaders,
+        last_event_id: Option<&str>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>> {
         let mut builder = Request::builder()
-            .method(Method::POST)
-            .uri(self.endpoint_uri.clone())
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json, text/event-stream");
+            .method(method)
+            .uri(self.endpoint_uri.clone());
+        builder = if body.is_some() {
+            builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+        } else {
+            builder.header(header::ACCEPT, "text/event-stream")
+        };
+        if let Some(last_event_id) = last_event_id {
+            builder = builder.header("last-event-id", last_event_id);
+        }
 
         if let Some(version) = &wire_headers.protocol_version {
             builder = builder.header("mcp-protocol-version", version.as_str());
@@ -1433,7 +1740,7 @@ impl StreamableHttpMcpClient {
         }
 
         let request = builder
-            .body(Full::new(Bytes::copy_from_slice(body)))
+            .body(Full::new(Bytes::copy_from_slice(body.unwrap_or_default())))
             .map_err(|error| anyhow!("failed to build HTTP MCP request: {}", error))?;
         self.client
             .request(request)
@@ -1675,8 +1982,6 @@ impl StreamableHttpMcpClient {
             let raw = HttpTransportResponse {
                 status,
                 content_type,
-                session_id: None,
-                protocol_version: None,
                 body,
             };
             let jsonrpc = modern_http_into_jsonrpc(raw, Some(handler))?;
@@ -2384,8 +2689,6 @@ struct HttpJsonRpcResponse {
 struct HttpTransportResponse {
     status: StatusCode,
     content_type: Option<String>,
-    session_id: Option<String>,
-    protocol_version: Option<String>,
     body: Bytes,
 }
 
@@ -3212,9 +3515,27 @@ impl McpClient for StreamableHttpMcpClient {
             let session = self.session.lock().await;
             session.clone()
         };
-        let response = self
-            .send_jsonrpc_request(&prepared.request, &session_snapshot, Some(&handler))
-            .await?;
+        // Listen on the standalone stream for as long as the request runs.
+        let standalone = match session_snapshot.session_id {
+            Some(_) => self.open_standalone(&session_snapshot).await,
+            None => None,
+        };
+        let request =
+            self.send_jsonrpc_request(&prepared.request, &session_snapshot, Some(&handler));
+        let response = match standalone {
+            Some(stream) => {
+                let listener = async {
+                    self.serve_standalone(stream, &session_snapshot, &handler)
+                        .await;
+                    std::future::pending::<()>().await
+                };
+                tokio::select! {
+                    response = request => response?,
+                    () = listener => unreachable!("the standalone listener never completes"),
+                }
+            }
+            None => request.await?,
+        };
         if let Some(protocol_version) = response.protocol_version {
             let mut session = self.session.lock().await;
             session.protocol_version = protocol_version;
@@ -3279,8 +3600,6 @@ impl McpClient for StreamableHttpMcpClient {
             let raw = HttpTransportResponse {
                 status,
                 content_type,
-                session_id: None,
-                protocol_version: None,
                 body,
             };
             let jsonrpc = modern_http_into_jsonrpc(raw, Some(&handler))?;
@@ -3941,6 +4260,72 @@ fn collect_prompt_text_blocks(content: Option<&Value>, output: &mut Vec<String>)
     }
 }
 
+/// One Server-Sent Events event: its `id`, `retry` (milliseconds) and the
+/// joined `data` lines.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SseEvent {
+    id: Option<String>,
+    retry: Option<u64>,
+    data: String,
+}
+
+/// Incremental parser for the `text/event-stream` format: feed it body
+/// chunks as they arrive, get back the events completed so far. Bytes are
+/// buffered until an event ends, so a multi-byte character split across
+/// chunks decodes intact.
+#[derive(Debug, Default)]
+struct SseParser {
+    buffer: Vec<u8>,
+}
+
+impl SseParser {
+    fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
+        self.buffer
+            .extend(chunk.iter().copied().filter(|byte| *byte != b'\r'));
+        let mut events = Vec::new();
+        while let Some(end) = self.buffer.windows(2).position(|pair| pair == b"\n\n") {
+            let block: Vec<u8> = self.buffer.drain(..end + 2).collect();
+            let block = String::from_utf8_lossy(&block[..end]);
+            let mut event = SseEvent::default();
+            let mut data = Vec::new();
+            let mut seen = false;
+            for line in block.lines() {
+                // Lines starting with `:` are comments (keep-alives).
+                if line.starts_with(':') {
+                    continue;
+                }
+                let (field, value) = match line.split_once(':') {
+                    Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+                    None => (line, ""),
+                };
+                match field {
+                    "data" => {
+                        data.push(value);
+                        seen = true;
+                    }
+                    // An id containing NUL is ignored (WHATWG).
+                    "id" if !value.contains('\0') => {
+                        event.id = Some(value.to_owned());
+                        seen = true;
+                    }
+                    "retry" => {
+                        if let Ok(ms) = value.parse() {
+                            event.retry = Some(ms);
+                            seen = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if seen {
+                event.data = data.join("\n");
+                events.push(event);
+            }
+        }
+        events
+    }
+}
+
 fn parse_sse_jsonrpc_response(
     body: &str,
     handler: Option<&OperationMessageHandler>,
@@ -3973,17 +4358,17 @@ fn parse_sse_jsonrpc_response(
             continue;
         }
 
-        // Server→client request (method + id) — handle and log result
-        // (HTTP SSE doesn't support sending responses back inline, but we
-        // still dispatch the handler for notifications/logging purposes)
+        // Server→client request (method + id). This collected-body path
+        // serves MCP 2026-07-28 exchanges (and the era probe), where a server
+        // request is not associated with any client request (SEP-2260):
+        // it is never shown to the user. Legacy streams that may carry
+        // genuine server requests are read by `read_legacy_stream`, which
+        // answers them.
         if has_method && has_id {
-            if let Some(handler) = handler
-                && let Ok(request) = serde_json::from_value::<JsonRpcRequest>(value.clone())
-            {
-                // Note: for full HTTP server→client request support, the response
-                // would need to be POSTed back. For now, we handle it locally.
-                let _ = handler.handle_request(&request);
-            }
+            tracing::warn!(
+                method = value["method"].as_str().unwrap_or(""),
+                "ignoring a server request that is not associated with a client request"
+            );
             continue;
         }
 
@@ -4503,6 +4888,37 @@ mod tests {
     // -- MCP 2026-07-28 transport helpers ------------------------------------
 
     #[test]
+    fn sse_parser_tracks_ids_retry_and_split_chunks() {
+        let mut parser = SseParser::default();
+        // A priming event (id + retry, empty data), a comment, then a JSON
+        // message split mid-way, with CRLF line endings and a multi-byte
+        // character cut across chunks.
+        let stream = "id: 1\r\nretry: 500\r\ndata:\r\n\r\n: keepalive\r\n\r\nid: 2\r\ndata: {\"text\":\"héllo\"}\r\n\r\n";
+        let bytes = stream.as_bytes();
+        let split = stream.find('é').unwrap() + 1; // inside the two-byte é
+        let mut events = parser.push(&bytes[..split]);
+        events.extend(parser.push(&bytes[split..]));
+        assert_eq!(
+            events,
+            vec![
+                SseEvent {
+                    id: Some("1".into()),
+                    retry: Some(500),
+                    data: String::new()
+                },
+                SseEvent {
+                    id: Some("2".into()),
+                    retry: None,
+                    data: "{\"text\":\"héllo\"}".into()
+                },
+            ]
+        );
+        // Multi-line data joins with newlines; an incomplete event waits.
+        assert!(parser.push(b"data: a\ndata: b\n").is_empty());
+        assert_eq!(parser.push(b"\n")[0].data, "a\nb");
+    }
+
+    #[test]
     fn header_values_pass_plain_ascii_and_base64_encode_the_rest() {
         assert_eq!(encode_header_value("us-west1"), "us-west1");
         assert_eq!(encode_header_value("get_weather"), "get_weather");
@@ -4876,8 +5292,6 @@ mod tests {
         let raw = HttpTransportResponse {
             status: StatusCode::BAD_REQUEST,
             content_type: Some("application/json".to_owned()),
-            session_id: None,
-            protocol_version: None,
             body: Bytes::from(
                 serde_json::to_vec(&json!({
                     "jsonrpc": "2.0",
@@ -4900,8 +5314,6 @@ mod tests {
         let opaque = HttpTransportResponse {
             status: StatusCode::BAD_REQUEST,
             content_type: Some("text/plain".to_owned()),
-            session_id: None,
-            protocol_version: None,
             body: Bytes::from_static(b"Bad Request: no session"),
         };
         assert!(modern_http_into_jsonrpc(opaque, None).is_err());

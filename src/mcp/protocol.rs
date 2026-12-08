@@ -1090,10 +1090,13 @@ fn inject_progress_token(request: &mut JsonRpcRequest) {
 fn map_operation_to_request(request_id: u64, operation: &McpOperation) -> Result<JsonRpcRequest> {
     let id = JsonRpcId::Number(request_id);
     match operation {
-        McpOperation::ExtensionRequest { method, .. } => Err(anyhow!(
-            "{} is defined by an MCP extension that requires an MCP 2026-07-28 server; this server negotiated {}",
-            method,
-            MCP_PROTOCOL_VERSION_LEGACY
+        // Extensions are negotiated through `capabilities.extensions`, which
+        // servers also declare in a 2025-11-25 `initialize` result; callers
+        // check the declaration before sending (`require_extension`).
+        McpOperation::ExtensionRequest { method, params, .. } => Ok(JsonRpcRequest::new(
+            id,
+            method.clone(),
+            Some(params.clone()),
         )),
         McpOperation::Discover { category, cursor } => Ok(JsonRpcRequest::new(
             id,
@@ -2196,15 +2199,19 @@ mod tests {
     }
 
     #[test]
-    fn extension_requests_need_a_modern_session() {
+    fn extension_requests_work_in_both_eras() {
         let engine = ProtocolEngine::new(MCP_PROTOCOL_VERSION_LEGACY, "mcp2cli", "0.0.0");
         let legacy = engine.initial_session();
         let operation = McpOperation::ExtensionRequest {
             method: "skills/list".to_owned(),
-            params: json!({}),
+            params: json!({ "cursor": "c1" }),
             header_schema: None,
         };
-        assert!(engine.prepare_operation(&legacy, 1, &operation).is_err());
+        let prepared = engine
+            .prepare_operation(&legacy, 1, &operation)
+            .expect("legacy prepares");
+        assert_eq!(prepared.request.method, "skills/list");
+        assert_eq!(prepared.request.params, Some(json!({ "cursor": "c1" })));
         let modern = modern_session(&engine);
         let prepared = engine
             .prepare_operation(&modern, 1, &operation)

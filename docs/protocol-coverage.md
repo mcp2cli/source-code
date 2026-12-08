@@ -7,6 +7,8 @@
 
 On top of the core revision, mcp2cli implements the official **Tasks**, **Skills** and **Events** extensions, and every client-affecting SEP that is Final or Accepted — see the [SEP coverage matrix](#sep-coverage-matrix).
 
+Conformance is checked against the **official MCP conformance suite** on every CI run: mcp2cli passes the full client requirement sets of both revisions — see [Conformance](#conformance).
+
 This page is the canonical reference for **what is supported in each revision, how it surfaces on the CLI, and where the implementation lives in source**.
 
 - [Protocol versions & negotiation](#protocol-versions--negotiation)
@@ -33,6 +35,7 @@ This page is the canonical reference for **what is supported in each revision, h
 - [Transports](#transports)
 - [RC → final changes](#rc--final-changes)
 - [SEP coverage matrix](#sep-coverage-matrix)
+- [Conformance](#conformance)
 - [Known gaps](#known-gaps)
 
 ---
@@ -247,7 +250,10 @@ MCP is bidirectional, but the mechanics changed between revisions:
 
 - **2025-11-25** — servers send their own JSON-RPC requests
   (`elicitation/create`, `sampling/createMessage`, `roots/list`) on the
-  active stream; the client answers inline.
+  active stream; the client answers inline (on Streamable HTTP, by
+  `POST`ing the response). Requests not tied to a client request arrive on
+  the standalone `GET` stream, which mcp2cli keeps open while a request
+  runs.
 - **2026-07-28** — servers **must not** send requests. They return an
   `InputRequiredResult` (`resultType: "input_required"`) whose
   `inputRequests` map embeds the same request shapes; the client gathers
@@ -431,9 +437,10 @@ See [`docs/features/background-jobs.md`](features/background-jobs.md).
 Extensions are negotiated through `capabilities.extensions`: mcp2cli
 declares the ones it implements per request (`io.modelcontextprotocol/tasks`,
 `io.modelcontextprotocol/events`) and only calls an extension's methods after
-the server declares it in `server/discover`. All of them require an MCP
-2026-07-28 server; against a legacy server the commands explain why they
-are unavailable. See [`docs/features/mcp-extensions.md`](features/mcp-extensions.md)
+the server declares it — in `server/discover` on 2026-07-28, or in its
+`initialize` capabilities on 2025-11-25 (the official conformance suite
+serves Skills that way). Request-style commands work on either revision;
+the long-lived streams (`watch`, `events stream`) need 2026-07-28. See [`docs/features/mcp-extensions.md`](features/mcp-extensions.md)
 for usage.
 
 | Extension | Identifier | mcp2cli |
@@ -506,9 +513,9 @@ Streamable HTTP behavior per revision:
 | Sessions | `Mcp-Session-Id` header honoured | *Removed* — never sent |
 | Request metadata headers | `MCP-Protocol-Version` after init | `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` on every POST (base64 sentinel encoding for unsafe values) |
 | Custom param headers | — | `x-mcp-header`-annotated tool params mirrored as `Mcp-Param-*`; invalid annotations exclude the tool from discovery |
-| Server-initiated messages | JSON-RPC requests on SSE streams | *Removed* — MRTR interim results instead |
-| Long-lived notifications | HTTP GET stream (not used by mcp2cli) | `subscriptions/listen` POST response stream |
-| SSE resumability (`Last-Event-ID`) | Spec-optional (not used by mcp2cli) | *Removed* — broken streams are re-issued as new requests |
+| Server-initiated messages | JSON-RPC requests on SSE streams, answered by `POST`ing the response; response streams are read incrementally | *Removed* — MRTR interim results instead |
+| Long-lived notifications | Standalone `GET` stream, opened alongside each request (a `405` just means the server has none) | `subscriptions/listen` POST response stream |
+| SSE resumability (`Last-Event-ID`, SEP-1699) | **Supported** — a response stream that closes before its answer is resumed with `GET` + `Last-Event-ID` after the server's `retry` interval (default 1 s), up to 5 times | *Removed* — broken streams are re-issued as new requests |
 | Protocol errors | HTTP status only | HTTP `4xx` **with** JSON-RPC error bodies (`-32020`…`-32022`) surfaced as JSON-RPC errors; on `HeaderMismatch` the tool definition is re-read and the call retried once |
 | Long-lived streams | — | `subscriptions/listen` (`watch`) and `events/stream` read incrementally; SSE comment keep-alives ignored |
 
@@ -581,13 +588,39 @@ Client-affecting SEPs with status **Final** or **Accepted** (from the [SEP index
 
 ---
 
+## Conformance
+
+The [official MCP conformance suite](https://github.com/modelcontextprotocol/conformance)
+(`@modelcontextprotocol/conformance`, pinned in CI) starts a test server per
+scenario and drives the real `mcp2cli` binary against it through
+[`tests/conformance/client.py`](../tests/conformance/client.py), an adapter
+that only chooses which CLI commands a user would run — every protocol
+message comes from mcp2cli itself. CI runs, on every push and pull request:
+
+| Run | Result |
+|---|---|
+| `--requirements 2025-11-25` (the revision's required client scenarios, on its stateful wire) | **All pass** |
+| `--requirements 2026-07-28` (the revision's required client scenarios, on its stateless wire) | **All pass** |
+| `--suite all` (every client scenario, including extensions and 2025-03-26 back-compat) | **All pass** except the six optional auth extensions listed in [`tests/conformance/expected-failures.yml`](../tests/conformance/expected-failures.yml) |
+
+Covered along the way: the initialize handshake and stateless request
+metadata; tool calls; elicitation defaults; SSE resumption; Multi Round-Trip
+Requests; `Mcp-Method` / `Mcp-Name` / `Mcp-Param-*` headers and invalid
+`x-mcp-header` tools; JSON Schema 2020-12 preservation without `$ref`
+fetching; every authorization scenario (metadata discovery variants, CIMD,
+DCR, pre-registration, scope selection and step-up, token endpoint auth
+methods, resource validation, `offline_access`, authorization-server
+migration, RFC 9207 `iss` checks, 2025-03-26 fallbacks); and the Skills
+extension's no-prefetch, digest, size and frontmatter verification.
+
+Run it locally: see [`tests/conformance/README.md`](../tests/conformance/README.md).
+
 ## Known gaps
 
 - **Authorization (OAuth 2.1) flows.** `auth login` implements MCP 2026-07-28 authorization for streamable-HTTP servers (pre-registered clients, Client ID Metadata Documents, DCR, issuer-bound credentials, RFC 9207 `iss` checks, refresh tokens, and `insufficient_scope` step-up). Remaining gaps are `private_key_jwt` client authentication and the `client_credentials` grant — see [`docs/features/authentication.md`](features/authentication.md) for the current matrix.
 - **Multi-root `notifications/roots/list_changed` debouncing.** Clients may spam the server if root config is hot-reloaded in a tight loop; there is no built-in debounce window.
 - **Long-lived streams.** `watch` and `events stream` need a direct connection; while `mcp2cli daemon` serves a config they report that instead of streaming through it. They send the current bearer token but do not run the 401 refresh / 403 step-up recovery that ordinary requests get. Trace context is read from the CLI's environment, so daemon-routed requests carry the daemon's (usually none).
-- **Protected-resource `resource` check.** The `resource` field of Protected Resource Metadata is not yet compared against the endpoint (RFC 9728 §3.3).
-- **Auth extensions.** The OAuth client-credentials (SEP-1046) and enterprise-managed authorization (SEP-990) extensions, and `private_key_jwt` client authentication, are not implemented.
+- **Auth extensions.** The OAuth client-credentials (SEP-1046), enterprise-managed authorization (SEP-990), DPoP and workload-identity (JWT bearer) extensions, and `private_key_jwt` client authentication, are not implemented. These are the only conformance scenarios mcp2cli fails; none is required by a specification revision.
 - **MCP Apps.** `io.modelcontextprotocol/ui` is not declared, so servers fall back to plain tool results; app-only tools (`_meta.ui.visibility: ["app"]`) are still listed as ordinary commands.
 
 Found a gap not listed here? File an issue — the intent is to track spec coverage accurately.
