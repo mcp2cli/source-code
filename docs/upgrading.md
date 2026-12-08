@@ -2,6 +2,26 @@
 
 Behavior changes worth knowing about when moving between mcp2cli releases.
 
+## 0.2.3 → 0.2.4
+
+0.2.4 is checked against the official MCP conformance suite (see
+[Protocol coverage](protocol-coverage.md#conformance)); fixing what it found
+changes a few behaviors:
+
+- `auth login` refuses a server whose protected-resource metadata names a
+  `resource` that does not cover the MCP endpoint (another origin, or an
+  unrelated path), as RFC 9728 requires. It used to request a token for
+  whatever resource the metadata named.
+- `auth login` probes for the server's `WWW-Authenticate` challenge with an MCP
+  `POST` instead of a `GET`, so servers that only serve `POST` now hand over
+  their metadata location and scopes.
+- On MCP 2025-11-25 Streamable HTTP servers, server requests (elicitation,
+  sampling, roots) are now answered — previously they went unanswered until
+  the server timed out — and every request is accompanied by a `GET` for the
+  server's standalone event stream, which servers without one answer `405`.
+- `skills` and the request-style `events` commands also work on 2025-11-25
+  servers that declare the extension in `initialize`.
+
 ## 0.1.x → 0.2.0
 
 0.2.0 tracks the **final** MCP 2026-07-28 revision (0.1.6–0.1.10 implemented its

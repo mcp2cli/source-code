@@ -59,14 +59,16 @@ Status against the [MCP 2026-07-28 authorization specification](https://modelcon
 
 | Area | Status | Notes |
 |------|--------|-------|
-| Protected Resource Metadata (RFC 9728) | ✅ | `resource_metadata` from the 401 `WWW-Authenticate` challenge, else `/.well-known/oauth-protected-resource/<path>` then `/.well-known/oauth-protected-resource` |
+| Protected Resource Metadata (RFC 9728) | ✅ | `resource_metadata` from the 401 `WWW-Authenticate` challenge (probed with a `POST` of `server/discover`), else `/.well-known/oauth-protected-resource/<path>` then `/.well-known/oauth-protected-resource` |
+| PRM `resource` validation (RFC 9728 §3.3) | ✅ | The advertised `resource` must have the endpoint's origin and a path that is the endpoint's or a parent of it; anything else is refused before authorization |
+| MCP 2025-03-26 servers (no PRM) | ✅ | With no Protected Resource Metadata and none advertised, the server's origin is treated as its authorization server; without AS metadata, the 2025-03-26 default `/authorize`, `/token`, `/register` endpoints are used |
 | AS metadata discovery (RFC 8414 + OIDC) | ✅ | Issuers with a path: `oauth-authorization-server/<path>` → `openid-configuration/<path>` → `<issuer>/.well-known/openid-configuration`; without: `oauth-authorization-server` → `openid-configuration` |
 | AS metadata `issuer` validation | ✅ | Must equal the issuer identifier exactly; mismatching documents are refused |
 | Multiple authorization servers | ✅ | The one with a pre-registered client wins, else the first listed; registrations and tokens are kept per issuer |
 | PKCE S256 | ✅ | Required — servers whose metadata omits `code_challenge_methods_supported` or lacks `S256` are refused |
 | `resource` parameter (RFC 8707) | ✅ | Sent on authorization, token, and refresh requests |
 | Pre-registered clients | ✅ | `auth.clients.<issuer>`, public or confidential (`client_secret_basic` / `client_secret_post`) |
-| Client ID Metadata Documents (SEP-991) | ✅ | `auth.client_metadata_url` when the AS advertises `client_id_metadata_document_supported` |
+| Client ID Metadata Documents (SEP-991) | ✅ | `auth.client_metadata_url` when the AS advertises `client_id_metadata_document_supported`; works even when the document is not reachable from the CLI (default loopback redirect) |
 | Dynamic Client Registration (deprecated) | ✅ | `application_type: "native"` (SEP-837), `grant_types` include `refresh_token` (SEP-2207); registrations persisted per issuer and reused (SEP-2352) |
 | Credential ↔ issuer binding (SEP-2352) | ✅ | Pre-registered and DCR credentials are only ever presented to the issuer they belong to; a new issuer means a new registration |
 | `iss` authorization response check (RFC 9207, SEP-2468) | ✅ | A present `iss` must match exactly (no normalization); an absent `iss` is rejected when the AS advertises `authorization_response_iss_parameter_supported`; applies to error responses too |
@@ -75,6 +77,7 @@ Status against the [MCP 2026-07-28 authorization specification](https://modelcon
 | Step-up on `403 insufficient_scope` (SEP-835, SEP-2350) | ✅ | Interactive re-authorization with the union of previous and challenged scopes (TTY only, not with `--non-interactive`); otherwise an error with the exact `auth login --scope …` to run; bounded retries |
 | `private_key_jwt` client authentication | ❌ | Not supported |
 | `client_credentials` (machine-to-machine) grant | ❌ | Not supported — pipe a token instead |
+| DPoP, workload identity (JWT bearer), enterprise-managed authorization | ❌ | Not supported (optional extensions) |
 | Prompting for client credentials interactively | ❌ | Configure `auth.clients` instead |
 
 ---
@@ -117,8 +120,8 @@ sequenceDiagram
 
 For streamable-HTTP servers that implement MCP authorization, `auth login`:
 
-1. Probes the endpoint; a `401` with `WWW-Authenticate: Bearer resource_metadata=…, scope=…` provides the metadata URL and the initial scopes.
-2. Fetches the Protected Resource Metadata and picks an authorization server.
+1. Probes the endpoint with an unauthenticated MCP request; a `401` with `WWW-Authenticate: Bearer resource_metadata=…, scope=…` provides the metadata URL and the initial scopes.
+2. Fetches the Protected Resource Metadata, checks that its `resource` covers the endpoint, and picks an authorization server. (A server with no metadata at all is treated as an MCP 2025-03-26 server: its origin is the authorization server.)
 3. Discovers and validates the authorization server metadata (exact `issuer` match, PKCE `S256`).
 4. Picks a client identity (below), binds a loopback redirect, and opens the browser with an authorization-code + PKCE request including the `resource` parameter.
 5. Validates the callback (`state`, and `iss` per RFC 9207) before redeeming the code.
@@ -181,7 +184,7 @@ auth:
   client_metadata_url: https://example.com/mcp2cli/client.json
 ```
 
-`auth login` fetches the document, checks its `client_id`, and uses its loopback `redirect_uris`:
+`auth login` fetches the document, checks its `client_id`, and uses its loopback `redirect_uris` (when the document cannot be fetched from where the CLI runs — the authorization server fetches it independently — it falls back to `http://127.0.0.1:<port>/callback` and says so):
 
 - a URI **without a port** (`http://127.0.0.1/callback`) is served on an ephemeral port — or `auth.redirect_port` — relying on the loopback "any port" rule (RFC 8252 §7.3) that Client ID Metadata Document servers apply;
 - a URI **with a port** (`http://127.0.0.1:33418/callback`) is served on exactly that port and sent verbatim, for servers that match redirect URIs exactly.

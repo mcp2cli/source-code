@@ -28,7 +28,9 @@ use crate::{
     mcp::{
         client::{StreamRequest, validate_header_annotations},
         model::{McpOperation, McpOperationResult},
-        protocol::{EVENTS_EXTENSION_ID, SKILLS_EXTENSION_ID},
+        protocol::{
+            ERROR_INVALID_PARAMS, EVENTS_EXTENSION_ID, SKILLS_EXTENSION_ID, rpc_error_code,
+        },
     },
     output::CommandOutput,
     runtime::RuntimeEvent,
@@ -487,19 +489,20 @@ async fn require_extension(context: &AppContext, extension: &str) -> Result<Valu
             extension
         )
     })?;
-    if session.era != crate::mcp::protocol::ProtocolEra::Modern {
-        return Err(anyhow!(
-            "{} is an MCP 2026-07-28 extension; this server negotiated {}",
-            extension,
-            session.protocol_version
-        ));
-    }
+    // Servers declare extensions in `capabilities.extensions` — from
+    // `server/discover` on 2026-07-28, from `initialize` on 2025-11-25.
     session
         .server_capabilities
         .as_ref()
         .and_then(|caps| caps.extensions.get(extension))
         .cloned()
-        .ok_or_else(|| anyhow!("the server does not declare the {} extension", extension))
+        .ok_or_else(|| {
+            anyhow!(
+                "the server does not declare the {} extension (MCP {})",
+                extension,
+                session.protocol_version
+            )
+        })
 }
 
 async fn extension_request(
@@ -708,12 +711,47 @@ async fn get_skill(context: &AppContext, uri: &str) -> Result<SkillEntry> {
     SkillEntry::parse(skill)
 }
 
-/// Resolve a user-supplied name or URI to a fresh `skills/get` entry. Names
-/// are matched within this server's listing; duplicates are reported rather
-/// than silently resolved (hosts MUST NOT assume name uniqueness).
+/// A fresh entry for `uri` from `skills/get`, falling back to `listed` (or
+/// to the listing) when the server answers `skills/get` without a usable
+/// entry — not implemented, or an empty result. Either entry is
+/// authoritative for verification. An explicit "no such skill" (`-32602`)
+/// is final: the server has said the skill is not served.
+async fn fresh_skill(
+    context: &AppContext,
+    uri: &str,
+    listed: Option<SkillEntry>,
+) -> Result<SkillEntry> {
+    let error = match get_skill(context, uri).await {
+        Ok(entry) => return Ok(entry),
+        Err(error) if rpc_error_code(&error) == Some(ERROR_INVALID_PARAMS) => return Err(error),
+        Err(error) => error,
+    };
+    let listed = match listed {
+        Some(entry) => Some(entry),
+        None => list_skills(context)
+            .await?
+            .into_iter()
+            .find(|entry| entry.uri == uri),
+    };
+    let Some(entry) = listed else {
+        return Err(error);
+    };
+    context.services.event_broker.emit(RuntimeEvent::Info {
+        app_id: context.config_name.clone(),
+        message: format!(
+            "skills/get gave no entry for {} ({:#}); verifying against the skills/list entry",
+            uri, error
+        ),
+    });
+    Ok(entry)
+}
+
+/// Resolve a user-supplied name or URI to a fresh entry. Names are matched
+/// within this server's listing; duplicates are reported rather than
+/// silently resolved (hosts MUST NOT assume name uniqueness).
 async fn resolve_skill(context: &AppContext, skill: &str) -> Result<SkillEntry> {
     if skill.contains("://") {
-        return get_skill(context, skill).await;
+        return fresh_skill(context, skill, None).await;
     }
     let matches: Vec<SkillEntry> = list_skills(context)
         .await?
@@ -725,7 +763,7 @@ async fn resolve_skill(context: &AppContext, skill: &str) -> Result<SkillEntry> 
             "no skill named '{}' in the server's listing; pass the URI of its SKILL.md instead",
             skill
         )),
-        [only] => get_skill(context, &only.uri).await,
+        [only] => fresh_skill(context, &only.uri, Some(only.clone())).await,
         many => Err(anyhow!(
             "skill name '{}' is ambiguous on this server; use one of: {}",
             skill,

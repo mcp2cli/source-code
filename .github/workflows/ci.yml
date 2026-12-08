@@ -82,3 +82,38 @@ jobs:
       - name: Build
         working-directory: site
         run: pnpm build
+
+  # The official MCP conformance suite (modelcontextprotocol/conformance),
+  # client side: for each scenario it starts a test server and drives the
+  # release binary through tests/conformance/client.py. The two requirement
+  # runs are the spec's own definition of a conformant client for each
+  # revision; the full run adds everything else (extensions, older
+  # revisions) against the known-gaps baseline.
+  conformance:
+    name: MCP conformance (client)
+    runs-on: ubuntu-latest
+    env:
+      CONFORMANCE: "@modelcontextprotocol/conformance@0.2.0-alpha.12"
+      CLIENT: python3 tests/conformance/client.py
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo build --release
+        run: cargo build --release --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Requirements for MCP 2025-11-25
+        run: npx -y "$CONFORMANCE" client --command "$CLIENT" --requirements 2025-11-25 -o conformance-results/2025-11-25
+      - name: Requirements for MCP 2026-07-28
+        run: npx -y "$CONFORMANCE" client --command "$CLIENT" --requirements 2026-07-28 -o conformance-results/2026-07-28
+      - name: Full client suite against the baseline
+        run: npx -y "$CONFORMANCE" client --command "$CLIENT" --suite all --expected-failures tests/conformance/expected-failures.yml -o conformance-results/all
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-results
+          path: conformance-results
+          if-no-files-found: ignore

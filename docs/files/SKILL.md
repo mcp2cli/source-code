@@ -125,7 +125,7 @@ email jobs watch --latest
 email jobs cancel --latest
 ```
 
-### Notifications, skills and events (MCP 2026-07-28 servers)
+### Notifications, skills and events (servers that declare them; `watch` needs MCP 2026-07-28)
 
 ```bash
 email watch --resource mail://inbox --limit 1   # wait for the next update (NDJSON)

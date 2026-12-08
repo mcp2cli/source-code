@@ -151,9 +151,43 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
     let agent = crate::tls::http_agent(options.timeout, None);
 
     let challenge = probe_challenge(&agent, endpoint_url.as_str())?;
-    let protected = discover_protected_resource(&agent, &endpoint_url, challenge.as_ref())?;
-    let auth_server_url = select_authorization_server(&protected, &options.auth)?;
-    let metadata = discover_authorization_server(&agent, &auth_server_url)?;
+    let (protected, metadata) = match discover_protected_resource(
+        &agent,
+        &endpoint_url,
+        challenge.as_ref(),
+    ) {
+        Ok(protected) => {
+            if let Some(resource) = &protected.resource {
+                validate_resource(resource, &endpoint_url)?;
+            }
+            let auth_server_url = select_authorization_server(&protected, &options.auth)?;
+            let metadata = discover_authorization_server(&agent, &auth_server_url)?;
+            (protected, metadata)
+        }
+        // MCP 2025-03-26 predates Protected Resource Metadata: the MCP
+        // server's origin is its own authorization server. Only taken when
+        // no metadata location was advertised — a challenge that names one
+        // must be honored, not bypassed.
+        Err(error)
+            if challenge
+                .as_ref()
+                .is_none_or(|c| c.resource_metadata.is_none()) =>
+        {
+            let origin = url_origin(&endpoint_url);
+            eprintln!(
+                "note: no protected resource metadata ({error:#}); treating {origin} as its own authorization server (MCP 2025-03-26)"
+            );
+            let protected = ProtectedResourceMetadata {
+                resource: None,
+                authorization_servers: vec![origin.clone()],
+                scopes_supported: Vec::new(),
+            };
+            let metadata = discover_authorization_server(&agent, &origin)
+                .unwrap_or_else(|_| default_endpoints_2025_03_26(&origin));
+            (protected, metadata)
+        }
+        Err(error) => return Err(error),
+    };
 
     // PKCE S256 is mandatory: refuse servers that do not advertise it
     // (absent `code_challenge_methods_supported` included).
@@ -369,10 +403,21 @@ fn resolve_client(
             })
         }
         ClientChoice::MetadataDocument { client_id } => {
-            let document: serde_json::Value = get_json(agent, &client_id).with_context(|| {
-                format!("failed to fetch the client metadata document {client_id}")
-            })?;
-            let candidates = registration::metadata_document_redirects(&document, &client_id)?;
+            // The document is read only to learn which redirect URIs it
+            // registers; the authorization server fetches it itself. When it
+            // cannot be read from here (offline, split-horizon DNS), fall
+            // back to the loopback default — a document that lists it keeps
+            // working, and one that does not is rejected by the server with
+            // a clear redirect_uri error.
+            let candidates = match get_json::<serde_json::Value>(agent, &client_id) {
+                Ok(document) => registration::metadata_document_redirects(&document, &client_id)?,
+                Err(error) => {
+                    eprintln!(
+                        "note: could not read the client metadata document {client_id} ({error:#}); using the default loopback redirect URI"
+                    );
+                    Vec::new()
+                }
+            };
             let redirect = bind_redirect(&candidates, redirect_port)?.ok_or_else(|| {
                 anyhow!(
                     "could not listen on any redirect URI from the client metadata document ({}); ports in use?",
@@ -488,19 +533,89 @@ fn register_dynamic(
 /// Probe the MCP endpoint unauthenticated and return its `Bearer` challenge
 /// (if it answered with one) — the source of `resource_metadata` and of the
 /// initial `scope`.
+///
+/// The probe is a real MCP request — a `POST` of `server/discover` — because
+/// Streamable HTTP servers commonly serve nothing else at the endpoint, so a
+/// `GET` can answer `404`/`405` without the challenge. A server that
+/// challenges only `GET` is still covered by the fallback.
 fn probe_challenge(agent: &ureq::Agent, endpoint: &str) -> Result<Option<BearerChallenge>> {
-    match agent.get(endpoint).call() {
-        Ok(response) if response.status().is_success() => Ok(None),
-        Ok(response) => Ok(response
-            .headers()
-            .get_all("www-authenticate")
-            .iter()
-            .filter_map(|header| header.to_str().ok())
-            .find_map(BearerChallenge::parse)),
+    let version = crate::mcp::protocol::MCP_PROTOCOL_VERSION_MODERN;
+    let probe = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "mcp2cli-auth-probe",
+        "method": "server/discover",
+        "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": version } },
+    });
+    let posted = agent
+        .post(endpoint)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", version)
+        .header("mcp-method", "server/discover")
+        .send_json(probe);
+    match posted {
+        Ok(response) => {
+            if let Some(challenge) = bearer_challenge(&response) {
+                return Ok(Some(challenge));
+            }
+        }
+        Err(error) => {
+            return Err(anyhow!(
+                "failed to probe MCP endpoint for auth challenge: {error}"
+            ));
+        }
+    }
+    match agent
+        .get(endpoint)
+        .header("accept", "text/event-stream")
+        .call()
+    {
+        Ok(response) => Ok(bearer_challenge(&response)),
         Err(error) => Err(anyhow!(
             "failed to probe MCP endpoint for auth challenge: {error}"
         )),
     }
+}
+
+/// The `Bearer` challenge of an unsuccessful response, if it carries one.
+fn bearer_challenge<B>(response: &http::Response<B>) -> Option<BearerChallenge> {
+    if response.status().is_success() {
+        return None;
+    }
+    response
+        .headers()
+        .get_all("www-authenticate")
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .find_map(BearerChallenge::parse)
+}
+
+/// Check that the Protected Resource Metadata describes the server being
+/// accessed (RFC 9728 §3.3; MCP authorization "Resource Parameter").
+///
+/// The advertised `resource` must share the endpoint's origin, and its path
+/// must be the endpoint's path or a parent of it on a segment boundary — so
+/// `https://mcp.example.com` and `https://mcp.example.com/mcp` both cover
+/// `https://mcp.example.com/mcp`, while `https://evil.example.com/mcp` or
+/// `https://mcp.example.com/mcpx` do not. A metadata document that claims a
+/// different resource would have the token minted for someone else.
+fn validate_resource(resource: &str, endpoint: &Url) -> Result<()> {
+    let mismatch = || {
+        anyhow!(
+            "protected resource metadata names resource '{resource}', which does not cover the MCP server {endpoint}; refusing to authorize a token for another resource"
+        )
+    };
+    let advertised = Url::parse(resource).map_err(|_| mismatch())?;
+    if advertised.scheme() != endpoint.scheme()
+        || advertised.host_str() != endpoint.host_str()
+        || advertised.port_or_known_default() != endpoint.port_or_known_default()
+    {
+        return Err(mismatch());
+    }
+    let parent = advertised.path().trim_end_matches('/');
+    let path = endpoint.path().trim_end_matches('/');
+    let covered = path == parent
+        || (path.starts_with(parent) && path.as_bytes().get(parent.len()) == Some(&b'/'));
+    if covered { Ok(()) } else { Err(mismatch()) }
 }
 
 fn discover_protected_resource(
@@ -564,6 +679,26 @@ fn discover_authorization_server(
             .map(|error| format!(": {error:#}"))
             .unwrap_or_default()
     ))
+}
+
+/// MCP 2025-03-26 "Fallbacks for Servers without Metadata Discovery": the
+/// default endpoint paths at the server's origin. That revision required
+/// PKCE, so S256 is assumed.
+fn default_endpoints_2025_03_26(origin: &str) -> AuthorizationServerMetadata {
+    eprintln!(
+        "note: {origin} publishes no authorization server metadata; using the MCP 2025-03-26 default endpoints"
+    );
+    AuthorizationServerMetadata {
+        issuer: origin.to_owned(),
+        authorization_endpoint: format!("{origin}/authorize"),
+        token_endpoint: format!("{origin}/token"),
+        registration_endpoint: Some(format!("{origin}/register")),
+        scopes_supported: Vec::new(),
+        code_challenge_methods_supported: vec!["S256".to_owned()],
+        token_endpoint_auth_methods_supported: Vec::new(),
+        client_id_metadata_document_supported: false,
+        authorization_response_iss_parameter_supported: false,
+    }
 }
 
 /// The metadata `issuer` must be byte-for-byte the issuer identifier that
@@ -1018,6 +1153,36 @@ mod tests {
                 "https://auth.example.com/.well-known/openid-configuration",
             ]
         );
+    }
+
+    #[test]
+    fn resource_must_cover_the_endpoint() {
+        let endpoint = Url::parse("https://mcp.example.com/mcp").unwrap();
+        for ok in [
+            "https://mcp.example.com",
+            "https://mcp.example.com/",
+            "https://mcp.example.com/mcp",
+            "https://mcp.example.com:443/mcp/",
+        ] {
+            assert!(
+                validate_resource(ok, &endpoint).is_ok(),
+                "{ok} should cover {endpoint}"
+            );
+        }
+        for bad in [
+            "https://evil.example.com/mcp",
+            "http://mcp.example.com/mcp",
+            "https://mcp.example.com:8443/mcp",
+            "https://mcp.example.com/mcpx",
+            "https://mcp.example.com/other",
+            "https://mcp.example.com/mcp/deeper",
+            "not a url",
+        ] {
+            assert!(
+                validate_resource(bad, &endpoint).is_err(),
+                "{bad} must not cover {endpoint}"
+            );
+        }
     }
 
     #[test]

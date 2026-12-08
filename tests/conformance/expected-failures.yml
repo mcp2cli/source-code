@@ -1,0 +1,15 @@
+# Known gaps against the official MCP client conformance suite
+# (modelcontextprotocol/conformance), run in CI with --expected-failures.
+#
+# None of these is required by a specification revision: each is an
+# optional authorization extension (scored "extension" in the suite's
+# requirement sets). They are machine-to-machine or enterprise flows that
+# mcp2cli does not implement yet. Remove an entry when its scenario starts
+# passing — the runner fails on a stale baseline as well as on a regression.
+client:
+  - auth/client-credentials-jwt
+  - auth/client-credentials-basic
+  - auth/enterprise-managed-authorization
+  - auth/dpop
+  - auth/dpop-nonce
+  - auth/wif-jwt-bearer

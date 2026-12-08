@@ -571,7 +571,7 @@ fn events_webhook_subscribe_generates_a_standard_webhooks_secret() {
 }
 
 #[test]
-fn extensions_are_refused_on_legacy_servers() {
+fn extensions_need_the_servers_declaration_on_legacy_servers() {
     require_python!();
     let fixture = TestFixture::new();
     let config = fixture.write_fake_stdio_config("legacy", "fake_legacy_stdio.py", None);
@@ -582,5 +582,31 @@ fn extensions_are_refused_on_legacy_servers() {
         .args(["skills", "list"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("MCP 2026-07-28 extension"));
+        .stderr(predicate::str::contains(
+            "the server does not declare the io.modelcontextprotocol/skills extension",
+        ));
+}
+
+#[test]
+fn skills_work_on_a_legacy_server_that_declares_them() {
+    require_python!();
+    let fixture = TestFixture::new();
+    let config = fixture.write_fake_stdio_config("legacy", "fake_legacy_stdio.py", None);
+    prime_inventory(&fixture, "legacy", &config);
+    activate_config(&fixture, "legacy");
+    support::mcp2cli_cmd(&fixture)
+        .timeout(TIMEOUT)
+        .env("FAKE_LEGACY_SKILLS", "1")
+        .args(["skills", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("skill://legacy/notes/SKILL.md"));
+    // No skills/get on this server: the listing entry is used to verify.
+    support::mcp2cli_cmd(&fixture)
+        .timeout(TIMEOUT)
+        .env("FAKE_LEGACY_SKILLS", "1")
+        .args(["skills", "read", "notes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("# Notes"));
 }
