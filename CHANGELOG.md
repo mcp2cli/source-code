@@ -1,3 +1,13 @@
+## 0.2.4 (2026-12-08)
+
+### Features
+
+- pass the official MCP client conformance suite
+
+### ❤️ Thank You
+
+- Andrii Tsok
+
 ## 0.2.3 (2026-12-01)
 
 ### Fixes
