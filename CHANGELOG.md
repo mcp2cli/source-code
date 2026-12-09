@@ -1,3 +1,13 @@
+## 0.2.6 (2026-12-09)
+
+### Features
+
+- **auth:** OAuth client_credentials grant with client secret or private_key_jwt
+
+### ❤️ Thank You
+
+- Andrii Tsok
+
 ## 0.2.5 (2026-12-09)
 
 ### Fixes
