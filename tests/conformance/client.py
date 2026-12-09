@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -49,6 +51,7 @@ def binary() -> str:
 class Cli:
     def __init__(self, server_url: str, home: Path):
         self.bin = binary()
+        self.server_url = server_url
         self.env = dict(os.environ)
         self.env.update(
             {
@@ -241,7 +244,54 @@ def auth(cli: Cli) -> None:
     cli.call("test-tool")
 
 
+def issuer_of(server_url: str) -> str:
+    """The authorization server's issuer, as a user would look it up: Protected
+    Resource Metadata names the server, its metadata names the issuer."""
+    url = urllib.parse.urlsplit(server_url)
+    origin = f"{url.scheme}://{url.netloc}"
+    for prm in (f"{origin}/.well-known/oauth-protected-resource{url.path}",
+                f"{origin}/.well-known/oauth-protected-resource"):
+        try:
+            with urllib.request.urlopen(prm, timeout=10) as response:
+                server = json.load(response)["authorization_servers"][0]
+            break
+        except Exception:
+            continue
+    else:
+        raise SystemExit("no protected resource metadata")
+    as_url = urllib.parse.urlsplit(server)
+    metadata = f"{as_url.scheme}://{as_url.netloc}/.well-known/oauth-authorization-server{as_url.path.rstrip('/')}"
+    with urllib.request.urlopen(metadata, timeout=10) as response:
+        return json.load(response)["issuer"]
+
+
+def client_credentials(cli: Cli) -> None:
+    """Machine-to-machine: a client_credentials client in auth.clients, and no
+    `auth login` — mcp2cli gets the token itself on the first 401."""
+    ctx = context()
+    lines = (
+        "  clients:\n"
+        f"    {json.dumps(issuer_of(cli.server_url))}:\n"
+        f"      client_id: {json.dumps(ctx['client_id'])}\n"
+        "      grant_type: client_credentials\n"
+    )
+    if ctx.get("private_key_pem"):
+        cli.env["CONFORMANCE_PRIVATE_KEY"] = ctx["private_key_pem"]
+        lines += "      private_key_env: CONFORMANCE_PRIVATE_KEY\n"
+        if ctx.get("signing_algorithm"):
+            lines += f"      signing_alg: {ctx['signing_algorithm']}\n"
+    if ctx.get("client_secret"):
+        cli.env["CONFORMANCE_CLIENT_SECRET"] = ctx["client_secret"]
+        lines += "      client_secret_env: CONFORMANCE_CLIENT_SECRET\n"
+    cli.add_auth_config(lines)
+    cli.relogin = False
+    cli.tools()
+    cli.call("test-tool")
+
+
 SCENARIOS = {
+    "auth/client-credentials-jwt": client_credentials,
+    "auth/client-credentials-basic": client_credentials,
     "initialize": basic,
     "tools_call": basic,
     "json-schema-ref-no-deref": list_only,

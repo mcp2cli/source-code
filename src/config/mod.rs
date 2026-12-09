@@ -632,6 +632,39 @@ impl AuthConfig {
                     "auth.clients.\"{issuer}\": set client_secret or client_secret_env, not both"
                 ));
             }
+            if client.private_key_file.is_some() && client.private_key_env.is_some() {
+                return Err(anyhow!(
+                    "auth.clients.\"{issuer}\": set private_key_file or private_key_env, not both"
+                ));
+            }
+            if let Some(method) = &client.token_endpoint_auth_method {
+                let known = [
+                    "none",
+                    "client_secret_basic",
+                    "client_secret_post",
+                    "private_key_jwt",
+                ];
+                if !known.contains(&method.as_str()) {
+                    return Err(anyhow!(
+                        "auth.clients.\"{issuer}\".token_endpoint_auth_method '{method}' is not supported; use one of {}",
+                        known.join(", ")
+                    ));
+                }
+                if method == "private_key_jwt" && !client.has_private_key() {
+                    return Err(anyhow!(
+                        "auth.clients.\"{issuer}\": private_key_jwt needs private_key_file or private_key_env"
+                    ));
+                }
+            }
+            if client.grant_type == OAuthGrantType::ClientCredentials
+                && !client.has_private_key()
+                && client.client_secret.is_none()
+                && client.client_secret_env.is_none()
+            {
+                return Err(anyhow!(
+                    "auth.clients.\"{issuer}\": grant_type client_credentials needs a client secret (client_secret / client_secret_env) or a private key (private_key_file / private_key_env)"
+                ));
+            }
             if let Some(redirect_uri) = &client.redirect_uri {
                 crate::auth::registration::parse_loopback_redirect(redirect_uri)
                     .with_context(|| format!("auth.clients.\"{issuer}\".redirect_uri"))?;
@@ -665,6 +698,41 @@ pub struct OAuthClientConfig {
     /// (`http://127.0.0.1:<port>/<path>`); omit the port to accept any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_uri: Option<String>,
+    /// How tokens are obtained: `authorization_code` (browser login, the
+    /// default) or `client_credentials` (machine-to-machine, no browser;
+    /// the OAuth client credentials extension, SEP-1046).
+    #[serde(default, skip_serializing_if = "OAuthGrantType::is_default")]
+    pub grant_type: OAuthGrantType,
+    /// Token endpoint authentication: `client_secret_basic`,
+    /// `client_secret_post`, `private_key_jwt` or `none`. Default: picked
+    /// from the credentials given and what the server supports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint_auth_method: Option<String>,
+    /// PEM (PKCS#8) private key file for `private_key_jwt` (RFC 7523).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key_file: Option<String>,
+    /// Name of an environment variable holding the PEM private key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key_env: Option<String>,
+    /// JWS algorithm for the client assertion (`ES256`, `ES384`, `RS256`,
+    /// `PS256`, `EdDSA`); default: derived from the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_alg: Option<String>,
+}
+
+/// The OAuth grant a pre-registered client uses.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthGrantType {
+    #[default]
+    AuthorizationCode,
+    ClientCredentials,
+}
+
+impl OAuthGrantType {
+    fn is_default(&self) -> bool {
+        *self == Self::AuthorizationCode
+    }
 }
 
 impl OAuthClientConfig {
@@ -680,6 +748,30 @@ impl OAuthClientConfig {
                 .map_err(|_| anyhow!("environment variable {var} (client_secret_env) is not set")),
             None => Ok(None),
         }
+    }
+
+    /// Whether a private key is configured for `private_key_jwt`.
+    pub fn has_private_key(&self) -> bool {
+        self.private_key_file.is_some() || self.private_key_env.is_some()
+    }
+
+    /// The PEM private key, from `private_key_file` or `private_key_env`.
+    pub fn resolve_private_key(&self) -> Result<Option<String>> {
+        if let Some(path) = &self.private_key_file {
+            return std::fs::read_to_string(path)
+                .map(Some)
+                .map_err(|error| anyhow!("failed to read private_key_file {path}: {error}"));
+        }
+        match &self.private_key_env {
+            Some(var) => std::env::var(var)
+                .map(Some)
+                .map_err(|_| anyhow!("environment variable {var} (private_key_env) is not set")),
+            None => Ok(None),
+        }
+    }
+
+    pub fn is_client_credentials(&self) -> bool {
+        self.grant_type == OAuthGrantType::ClientCredentials
     }
 }
 
@@ -1439,9 +1531,24 @@ pub(crate) mod tests {
             "  clients:\n    \"https://a.example\":\n      client_id: \"\"\n",
             "  clients:\n    \"https://a.example\":\n      client_id: x\n      redirect_uri: https://cli.example/cb\n",
             "  clients:\n    \"https://a.example\":\n      client_id: x\n      client_secret: s\n      client_secret_env: S\n",
+            // client_credentials needs a secret or a key.
+            "  clients:\n    \"https://a.example\":\n      client_id: x\n      grant_type: client_credentials\n",
+            "  clients:\n    \"https://a.example\":\n      client_id: x\n      grant_type: password\n",
+            "  clients:\n    \"https://a.example\":\n      client_id: x\n      private_key_file: k\n      private_key_env: K\n",
+            "  clients:\n    \"https://a.example\":\n      client_id: x\n      token_endpoint_auth_method: private_key_jwt\n",
+            "  clients:\n    \"https://a.example\":\n      client_id: x\n      token_endpoint_auth_method: tls_client_auth\n",
         ] {
             assert!(load(bad).is_err(), "{bad}");
         }
+
+        let machine = load(
+            "  clients:\n    \"https://auth.example.com\":\n      client_id: svc\n      grant_type: client_credentials\n      private_key_env: SVC_KEY\n      signing_alg: ES256\n",
+        )
+        .expect("client_credentials config should load");
+        let client = &machine.clients["https://auth.example.com"];
+        assert!(client.is_client_credentials());
+        assert!(client.has_private_key());
+        assert!(!auth.clients["https://auth.example.com"].is_client_credentials());
     }
 
     #[test]

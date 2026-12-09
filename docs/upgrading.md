@@ -2,6 +2,15 @@
 
 Behavior changes worth knowing about when moving between mcp2cli releases.
 
+## 0.2.4 → 0.2.6
+
+- OAuth `client_credentials` (machine-to-machine) clients: a pre-registered
+  client with `grant_type: client_credentials` gets tokens without a browser,
+  including under `--non-interactive`, authenticating with a client secret or
+  `private_key_jwt`. Existing configs are unaffected.
+- `mcp2cli <name> …` against a config that exists but fails to load (0.2.5)
+  now reports the load error instead of "config '<name>' was not found".
+
 ## 0.2.3 → 0.2.4
 
 0.2.4 is checked against the official MCP conformance suite (see

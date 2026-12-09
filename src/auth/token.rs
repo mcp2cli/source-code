@@ -17,6 +17,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use url::form_urlencoded;
 
+use super::jwt::{self, AssertionKey};
 use crate::runtime::StoredToken;
 
 /// Refresh this long before the recorded expiry, to absorb clock skew and
@@ -28,8 +29,11 @@ pub const REFRESH_SKEW: Duration = Duration::from_secs(60);
 pub struct ClientAuth {
     pub client_id: String,
     pub client_secret: Option<String>,
-    /// `none`, `client_secret_basic`, or `client_secret_post`.
+    /// `none`, `client_secret_basic`, `client_secret_post`, or
+    /// `private_key_jwt`.
     pub method: String,
+    /// Signing key for `private_key_jwt` client assertions.
+    pub assertion: Option<AssertionKey>,
 }
 
 impl ClientAuth {
@@ -38,6 +42,7 @@ impl ClientAuth {
             client_id: client_id.into(),
             client_secret: None,
             method: "none".to_owned(),
+            assertion: None,
         }
     }
 }
@@ -107,6 +112,20 @@ pub fn token_request(
             form.push(("client_id", client.client_id.clone()));
             form.push(("client_secret", secret.clone()));
         }
+        ("private_key_jwt", _) => {
+            let key = client.assertion.as_ref().ok_or_else(|| {
+                TokenError::Other(anyhow!("private_key_jwt needs a configured private key"))
+            })?;
+            let assertion = jwt::client_assertion(&client.client_id, key).map_err(|error| {
+                TokenError::Other(error.context("failed to build the client assertion"))
+            })?;
+            form.push(("client_id", client.client_id.clone()));
+            form.push((
+                "client_assertion_type",
+                jwt::CLIENT_ASSERTION_TYPE.to_owned(),
+            ));
+            form.push(("client_assertion", assertion));
+        }
         _ => form.push(("client_id", client.client_id.clone())),
     }
     let mut serializer = form_urlencoded::Serializer::new(String::new());
@@ -168,6 +187,16 @@ pub fn needs_refresh(token: &StoredToken, now: Timestamp, skew: Duration) -> boo
     }
 }
 
+/// Whether `token` has a known expiry that is past, or within `skew` of,
+/// `now` (refresh token or not).
+pub fn expires_soon(token: &StoredToken, now: Timestamp, skew: Duration) -> bool {
+    let Some(expires_at) = token.expires_at else {
+        return false;
+    };
+    let skew = SignedDuration::try_from(skew).unwrap_or(SignedDuration::ZERO);
+    expires_at.checked_sub(skew).is_ok_and(|at| at <= now) || expires_at <= now
+}
+
 /// Whether `token` carries everything a refresh-token grant needs.
 pub fn can_refresh(token: &StoredToken) -> bool {
     token.refresh_token.is_some() && token.token_endpoint.is_some() && token.client_id.is_some()
@@ -224,6 +253,7 @@ pub fn refresh(
         client_id: client_id.clone(),
         client_secret,
         method,
+        assertion: None,
     };
     let agent = crate::tls::http_agent(timeout, None);
     let response = token_request(&agent, token_endpoint, form, &client)?;

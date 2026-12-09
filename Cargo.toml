@@ -58,6 +58,9 @@ jiff = { version = "1", features = ["serde"] }
 libc = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = { version = "1", features = ["std"] }
+# Signs private_key_jwt client assertions (RFC 7523) for OAuth client
+# credentials; already in the tree as rustls's crypto provider.
+ring = "0.17"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Pure-Rust YAML (replaces the deprecated serde_yaml / unsafe-libyaml),

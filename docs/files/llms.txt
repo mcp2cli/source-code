@@ -43,7 +43,7 @@ Full install guide: [docs/files/INSTALL.md](INSTALL.md)
 - Profile overlays — rename, hide, group commands
 - Background jobs (`--background`, `jobs watch`)
 - Full `--json` / `--output ndjson` output on every command
-- OAuth authentication (`auth login/logout/status`)
+- OAuth authentication (`auth login/logout/status`): browser login, or machine-to-machine `client_credentials` clients that need no browser
 - 5 event sink types: stderr, HTTP webhook, Unix socket, SSE, command exec
 - Daemon mode — warm sessions between invocations
 - Fuzzy "Did you mean?" suggestions
