@@ -811,6 +811,27 @@ fn config_equals_form_works() {
         .stdout(predicate::str::contains("echo"));
 }
 
+#[test]
+fn invalid_config_reports_its_load_error_not_missing() {
+    let fixture = TestFixture::new();
+    fixture.write_stdio_config("badvalue");
+
+    let mut cmd = assert_cmd::Command::cargo_bin("mcp2cli").expect("binary should be built");
+    cmd.env("MCP2CLI_CONFIG_DIR", fixture.config_dir());
+    cmd.env("MCP2CLI_DATA_DIR", fixture.data_dir());
+    cmd.env("MCP2CLI_TELEMETRY", "off");
+    cmd.env("MCP2CLI_SERVER__PROTOCOL_VERSION", "bogus");
+    cmd.args(["badvalue", "ls"]);
+    cmd.timeout(std::time::Duration::from_secs(30));
+    cmd.assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "config 'badvalue' could not be loaded",
+        ))
+        .stderr(predicate::str::contains("bogus"))
+        .stderr(predicate::str::contains("was not found").not());
+}
+
 // ---------------------------------------------------------------------------
 // Config dispatch: --json flag with config name
 // ---------------------------------------------------------------------------
