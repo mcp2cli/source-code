@@ -13,6 +13,9 @@
 //!   granted scopes and the challenged scopes when a terminal is attached
 //!   and `--non-interactive` is not set; otherwise fail with the exact
 //!   `auth login --scope …` to run. Step-ups are capped per process.
+//! - **`client_credentials` clients** (machine-to-machine) — when a
+//!   refresh is impossible, a new token is requested with the client's
+//!   credentials on expiry, 401 and `insufficient_scope`, with no browser.
 //! - **`invalid_grant`** on refresh — the stored token is cleared (unless
 //!   another process refreshed it meanwhile) and the user is told to log in.
 
@@ -110,12 +113,18 @@ impl AuthSession {
                 ..SessionState::default()
             }),
         });
-        if let Some(current) = session.current()
-            && token::can_refresh(&current)
-            && token::needs_refresh(&current, Timestamp::now(), REFRESH_SKEW)
-        {
-            if let RefreshOutcome::Failed(error) = session.refresh(current).await {
-                tracing::warn!(config = %session.config_name, %error, "token refresh failed; using the stored token");
+        if let Some(current) = session.current() {
+            if token::can_refresh(&current)
+                && token::needs_refresh(&current, Timestamp::now(), REFRESH_SKEW)
+            {
+                if let RefreshOutcome::Failed(error) = session.refresh(current).await {
+                    tracing::warn!(config = %session.config_name, %error, "token refresh failed; using the stored token");
+                }
+            } else if session.uses_client_credentials()
+                && token::expires_soon(&current, Timestamp::now(), REFRESH_SKEW)
+                && let Err(error) = session.acquire_client_credentials(None).await
+            {
+                tracing::warn!(config = %session.config_name, %error, "client credentials token request failed; using the stored token");
             }
         }
         session
@@ -182,6 +191,17 @@ impl AuthSession {
                 }
             }
         }
+        // A machine-to-machine client gets a new token without the user.
+        if attempt == 0 && self.uses_client_credentials() {
+            match self.acquire_client_credentials(None).await {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    self.lock().notice = Some(format!(
+                        "client credentials token request failed: {error:#}"
+                    ));
+                }
+            }
+        }
         let detail = challenge
             .as_ref()
             .and_then(|c| c.error_description.clone().or_else(|| c.error.clone()))
@@ -234,6 +254,17 @@ impl AuthSession {
                 "the MCP server still requires scope(s) \"{required}\" after re-authorization (HTTP 403 insufficient_scope{detail}); giving up. The authorization server may not grant them to this account."
             ));
         }
+        if self.uses_client_credentials() {
+            self.lock().step_ups += 1;
+            return self
+                .acquire_client_credentials(Some(required.clone()))
+                .await
+                .map_err(|error| {
+                    error.context(format!(
+                        "requesting a token with scope(s) \"{required}\" failed (HTTP 403 insufficient_scope{detail})"
+                    ))
+                });
+        }
         if !interactive() {
             return Err(anyhow!(
                 "the MCP server requires additional scope(s) \"{required}\" for this operation (HTTP 403 insufficient_scope{detail}). {instructions} to re-authorize."
@@ -262,6 +293,36 @@ impl AuthSession {
                     "step-up re-authorization failed. {instructions} to retry."
                 ))
             })?;
+        self.store
+            .put_blocking(&self.config_name, result.token.clone())?;
+        self.lock().token = Some(result.token);
+        Ok(())
+    }
+
+    /// Whether a pre-registered client uses the `client_credentials` grant,
+    /// so tokens can be (re-)acquired without the user.
+    fn uses_client_credentials(&self) -> bool {
+        self.auth
+            .clients
+            .values()
+            .any(|client| client.is_client_credentials())
+    }
+
+    /// Request a new token with the `client_credentials` grant (no browser)
+    /// and persist it. `extra_scopes` are added to the previous scopes.
+    async fn acquire_client_credentials(&self, extra_scopes: Option<String>) -> Result<()> {
+        let mut options = crate::auth::oauth::OAuthLoginOptions::new(
+            self.endpoint.clone(),
+            self.client_name.clone(),
+            self.timeout,
+        );
+        options.auth = self.auth.clone();
+        options.extra_scopes = extra_scopes;
+        options.previous = self.current();
+        options.client_credentials_only = true;
+        let result = tokio::task::spawn_blocking(move || crate::auth::oauth::login(options))
+            .await
+            .map_err(|error| anyhow!("token request task failed: {error}"))??;
         self.store
             .put_blocking(&self.config_name, result.token.clone())?;
         self.lock().token = Some(result.token);

@@ -917,6 +917,7 @@ dependencies = [
  "jiff",
  "libc",
  "predicates",
+ "ring",
  "rustls",
  "rustls-pki-types",
  "serde",

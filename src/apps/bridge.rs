@@ -1940,8 +1940,15 @@ fn resolve_login_credentials(context: &AppContext) -> Result<Option<(String, Opt
         }
     }
 
-    // 3. Non-interactive with nothing to read — fail rather than block.
-    if context.non_interactive {
+    // 3. Non-interactive with nothing to read — fail rather than block,
+    //    unless a client_credentials client can log in without a browser.
+    let machine_client = context
+        .config
+        .auth
+        .clients
+        .values()
+        .any(|client| client.is_client_credentials());
+    if context.non_interactive && !machine_client {
         return Err(anyhow!(
             "--non-interactive set but no bearer token was provided; pass \
              --input-json '{{\"bearer_token\": \"<token>\"}}' or pipe the token on stdin"

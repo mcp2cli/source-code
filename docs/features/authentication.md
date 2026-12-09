@@ -75,8 +75,8 @@ Status against the [MCP 2026-07-28 authorization specification](https://modelcon
 | Scope selection | ✅ | 401 challenge `scope`, else PRM `scopes_supported`, else omitted; `offline_access` added only when the AS lists it |
 | Refresh tokens (SEP-2207) | ✅ | Stored with absolute expiry; refreshed when expired or within 60 s of expiry, or once after a 401; old refresh token kept if not rotated; `invalid_grant` clears the token |
 | Step-up on `403 insufficient_scope` (SEP-835, SEP-2350) | ✅ | Interactive re-authorization with the union of previous and challenged scopes (TTY only, not with `--non-interactive`); otherwise an error with the exact `auth login --scope …` to run; bounded retries |
-| `private_key_jwt` client authentication | ❌ | Not supported |
-| `client_credentials` (machine-to-machine) grant | ❌ | Not supported — pipe a token instead |
+| `client_credentials` grant (OAuth client credentials extension, SEP-1046) | ✅ | `grant_type: client_credentials` in `auth.clients.<issuer>`: tokens are requested without a browser, on `auth login` or automatically on a 401, on expiry and on `insufficient_scope` — works with `--non-interactive` |
+| `private_key_jwt` client authentication (RFC 7523) | ✅ | `private_key_file` / `private_key_env` (PEM PKCS#8, EC P-256/P-384, RSA or Ed25519); `aud` is the AS issuer |
 | DPoP, workload identity (JWT bearer), enterprise-managed authorization | ❌ | Not supported (optional extensions) |
 | Prompting for client credentials interactively | ❌ | Configure `auth.clients` instead |
 
@@ -163,6 +163,26 @@ auth:
 ```
 
 Credentials are bound to their issuer: if the server's metadata later names a different authorization server, they are not sent there — mcp2cli falls through to the next option and says so.
+
+#### Machine-to-machine (client credentials)
+
+For CI jobs, services and other unattended use, register a confidential client that is allowed the `client_credentials` grant and set `grant_type`. No browser or user is involved: `auth login` gets a token right away, and any other command gets one by itself when the server answers 401, when the stored token expires, or when the server asks for more scope — also with `--non-interactive`.
+
+```yaml
+auth:
+  clients:
+    "https://auth.example.com":          # the AS issuer, exactly as in its metadata
+      client_id: ci-reporting
+      grant_type: client_credentials
+      # Either a shared secret (client_secret_basic / client_secret_post, by what the AS supports)…
+      client_secret_env: REPORTING_CLIENT_SECRET
+      # …or a private key for private_key_jwt (RFC 7523), PEM PKCS#8:
+      # private_key_file: /etc/mcp2cli/ci-reporting.pem   # or private_key_env: REPORTING_PRIVATE_KEY
+      # signing_alg: ES256                                # default: from the key (ES256/ES384/RS256/EdDSA)
+      # token_endpoint_auth_method: client_secret_post    # default: chosen automatically
+```
+
+With a private key, the client authenticates with a signed assertion whose `iss` and `sub` are the `client_id` and whose `aud` is the authorization server's issuer; register the matching public key (or JWKS) with the server's operator. Generate a key with `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out key.pem` (convert older `BEGIN EC PRIVATE KEY` files with `openssl pkcs8 -topk8 -nocrypt`).
 
 #### Client ID Metadata Document
 

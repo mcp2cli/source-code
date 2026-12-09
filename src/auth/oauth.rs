@@ -22,11 +22,12 @@ use url::Url;
 use uuid::Uuid;
 
 use super::challenge::{BearerChallenge, split_scopes, union_scopes};
+use super::jwt::AssertionKey;
 use super::registration::{
     self, BoundRedirect, ClientChoice, RegistrationSupport, bind_redirect, choose_client,
 };
-use super::token::{ClientAuth, TokenError, expires_at, token_request};
-use crate::config::AuthConfig;
+use super::token::{ClientAuth, TokenError, TokenResponse, expires_at, token_request};
+use crate::config::{AuthConfig, OAuthClientConfig};
 use crate::runtime::{StoredClientRegistration, StoredToken, TokenStore};
 
 #[derive(Debug, Clone)]
@@ -44,6 +45,9 @@ pub struct OAuthLoginOptions {
     pub extra_scopes: Option<String>,
     /// The token being replaced, so re-authorization keeps its scopes.
     pub previous: Option<StoredToken>,
+    /// Only a `client_credentials` grant may be used: fail instead of
+    /// starting a browser login (runtime re-acquisition).
+    pub client_credentials_only: bool,
 }
 
 impl OAuthLoginOptions {
@@ -57,6 +61,7 @@ impl OAuthLoginOptions {
             registration_store: None,
             extra_scopes: None,
             previous: None,
+            client_credentials_only: false,
         }
     }
 }
@@ -189,19 +194,6 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
         Err(error) => return Err(error),
     };
 
-    // PKCE S256 is mandatory: refuse servers that do not advertise it
-    // (absent `code_challenge_methods_supported` included).
-    if !metadata
-        .code_challenge_methods_supported
-        .iter()
-        .any(|method| method == "S256")
-    {
-        return Err(anyhow!(
-            "authorization server {} does not advertise PKCE S256 support (code_challenge_methods_supported); refusing to authorize",
-            metadata.issuer
-        ));
-    }
-
     let resource = protected
         .resource
         .clone()
@@ -228,6 +220,35 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
         previous_scope.as_deref(),
         options.extra_scopes.as_deref(),
     );
+
+    // Machine-to-machine clients skip the browser entirely.
+    if let Some(client) = options
+        .auth
+        .clients
+        .get(&metadata.issuer)
+        .filter(|client| client.is_client_credentials())
+    {
+        return client_credentials(&agent, &metadata, client, resource, scopes);
+    }
+    if options.client_credentials_only {
+        return Err(anyhow!(
+            "auth.clients has no client_credentials client for authorization server {}",
+            metadata.issuer
+        ));
+    }
+
+    // PKCE S256 is mandatory: refuse servers that do not advertise it
+    // (absent `code_challenge_methods_supported` included).
+    if !metadata
+        .code_challenge_methods_supported
+        .iter()
+        .any(|method| method == "S256")
+    {
+        return Err(anyhow!(
+            "authorization server {} does not advertise PKCE S256 support (code_challenge_methods_supported); refusing to authorize",
+            metadata.issuer
+        ));
+    }
 
     let client = resolve_client(&agent, &options, &metadata)?;
     eprintln!(
@@ -291,6 +312,81 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
         }
     };
 
+    Ok(login_result(
+        token,
+        &metadata,
+        &client.auth,
+        resource,
+        scopes,
+        client.method,
+    ))
+}
+
+/// The `client_credentials` grant (OAuth 2.1 §4.2; the MCP OAuth client
+/// credentials extension, SEP-1046): the pre-registered client
+/// authenticates at the token endpoint with its secret or a
+/// `private_key_jwt` assertion, and no user or browser is involved.
+fn client_credentials(
+    agent: &ureq::Agent,
+    metadata: &AuthorizationServerMetadata,
+    client: &OAuthClientConfig,
+    resource: String,
+    scopes: Option<String>,
+) -> Result<OAuthLoginResult> {
+    let secret = client.resolve_secret()?;
+    let private_key = client.resolve_private_key()?;
+    let method = match &client.token_endpoint_auth_method {
+        Some(method) => method.clone(),
+        None if private_key.is_some() => "private_key_jwt".to_owned(),
+        None => registration::token_endpoint_auth_method(
+            secret.is_some(),
+            &metadata.token_endpoint_auth_methods_supported,
+        )
+        .to_owned(),
+    };
+    let auth = ClientAuth {
+        client_id: client.client_id.clone(),
+        client_secret: secret,
+        method,
+        assertion: private_key.map(|private_key_pem| AssertionKey {
+            private_key_pem,
+            alg: client.signing_alg.clone(),
+            audience: metadata.issuer.clone(),
+        }),
+    };
+    tracing::debug!(
+        client_id = %auth.client_id,
+        method = %auth.method,
+        issuer = %metadata.issuer,
+        "requesting a client_credentials token"
+    );
+    let mut form = vec![
+        ("grant_type", "client_credentials".to_owned()),
+        ("resource", resource.clone()),
+    ];
+    if let Some(scope) = &scopes {
+        form.push(("scope", scope.clone()));
+    }
+    let token = token_request(agent, &metadata.token_endpoint, form, &auth)
+        .map_err(|error| token_error(error, "client credentials token request failed"))?;
+    Ok(login_result(
+        token,
+        metadata,
+        &auth,
+        resource,
+        scopes,
+        "pre_registered",
+    ))
+}
+
+fn login_result(
+    token: TokenResponse,
+    metadata: &AuthorizationServerMetadata,
+    client: &ClientAuth,
+    resource: String,
+    scopes: Option<String>,
+    client_registration: &'static str,
+) -> OAuthLoginResult {
     let now = Timestamp::now();
     let granted_scope = token.scope.clone().or_else(|| scopes.clone());
     let stored = StoredToken {
@@ -303,19 +399,18 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
         requested_scope: scopes,
         issuer: Some(metadata.issuer.clone()),
         token_endpoint: Some(metadata.token_endpoint.clone()),
-        client_id: Some(client.auth.client_id.clone()),
+        client_id: Some(client.client_id.clone()),
         resource: Some(resource),
-        token_endpoint_auth_method: Some(client.auth.method.clone()),
+        token_endpoint_auth_method: Some(client.method.clone()),
     };
-
-    Ok(OAuthLoginResult {
+    OAuthLoginResult {
         access_token: token.access_token,
         account: stored.account.clone(),
-        issuer: metadata.issuer,
+        issuer: metadata.issuer.clone(),
         expires_in: token.expires_in,
         token: stored,
-        client_registration: client.method,
-    })
+        client_registration,
+    }
 }
 
 fn token_error(error: TokenError, context: &str) -> anyhow::Error {
@@ -396,6 +491,7 @@ fn resolve_client(
                     client_id,
                     client_secret,
                     method: auth_method.to_owned(),
+                    assertion: None,
                 },
                 redirect,
                 method,
@@ -448,6 +544,7 @@ fn resolve_client(
                         client_id: stored.client_id,
                         client_secret: stored.client_secret,
                         method: auth_method,
+                        assertion: None,
                     },
                     redirect,
                     method,
@@ -523,6 +620,7 @@ fn register_dynamic(
             client_id: response.client_id,
             client_secret: response.client_secret,
             method: auth_method,
+            assertion: None,
         },
         redirect,
         method,

@@ -123,6 +123,52 @@ Provided by the mcp2cli org at the repository or org level:
 | `OPERATOR_GITHUB_APPLICATION_ID` | variable | GitHub App id that bypasses branch protection on `main` to push the release commit + tag |
 | `OPERATOR_GITHUB_APP_PRIVATE_KEY` | secret | Private key for the app above |
 | `NX_NO_CLOUD` | secret/variable | Set so Nx runs fully locally in CI — no Nx Cloud today |
+| `CARGO_REGISTRY_TOKEN` | secret | crates.io API token for `cargo publish` (until crates.io trusted publishing is set up — see below) |
 
 `GITHUB_TOKEN` is always available to workflows; no additional PAT
 is required for asset uploads.
+
+## Moving crates.io to trusted publishing (pending)
+
+npm already publishes with GitHub OIDC and no stored token; crates.io still
+uses the `CARGO_REGISTRY_TOKEN` secret. Switching needs a one-time step by an
+owner of the `mcp2cli` crate on crates.io, so it is not done yet.
+
+1. **On crates.io (crate owner):** sign in, open
+   <https://crates.io/crates/mcp2cli/settings>, and under *Trusted
+   Publishing* add a GitHub configuration:
+   - Repository owner: `mcp2cli`
+   - Repository name: `source-code`
+   - Workflow filename: `release-binaries.yml`
+   - Environment: leave empty
+2. **In this repository:** give the `publish-crate` job an OIDC token and
+   exchange it for a short-lived crates.io token right before publishing:
+
+   ```yaml
+   publish-crate:
+     # …
+     permissions:
+       contents: read
+       id-token: write # crates.io trusted publishing (OIDC)
+     steps:
+       # … checkout, toolchain, cache …
+       - name: Authenticate to crates.io
+         id: crates-io-auth
+         uses: rust-lang/crates-io-auth-action@v1
+       - name: Publish (idempotent)
+         env:
+           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
+         run: |
+           # … unchanged …
+   ```
+
+3. **Prove it** with the next release: the *Publish to crates.io* job must
+   succeed and the new version must appear on crates.io.
+4. **Clean up:** delete the `CARGO_REGISTRY_TOKEN` repository secret, revoke
+   that token at <https://crates.io/settings/tokens>, and, if the crate
+   settings offer it, require trusted publishing so tokens can no longer
+   publish the crate. Remove the `CARGO_REGISTRY_TOKEN` row above.
+
+Do step 2 only after step 1: without the crates.io configuration the token
+exchange fails and the release cannot publish the crate.
+

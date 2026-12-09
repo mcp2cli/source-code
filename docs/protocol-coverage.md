@@ -448,7 +448,7 @@ for usage.
 | Tasks (SEP-2663) | `io.modelcontextprotocol/tasks` | **Supported** — see [Tasks](#tasks-long-running-operations) |
 | Skills (SEP-2640) | `io.modelcontextprotocol/skills` | **Supported** — `skills list`, `show`, `read`, `pull`, `ls-dir` |
 | Events (SEP-3415) | `io.modelcontextprotocol/events` | **Supported** — `events list`, `poll`, `stream`, `subscribe`, `unsubscribe`; `watch --events` |
-| OAuth client credentials (SEP-1046) | `io.modelcontextprotocol/oauth-client-credentials` | Not implemented (machine-to-machine; see [Known gaps](#known-gaps)) |
+| OAuth client credentials (SEP-1046) | `io.modelcontextprotocol/oauth-client-credentials` | Supported: `grant_type: client_credentials` with `client_secret_basic` / `client_secret_post` or `private_key_jwt` (see [Authentication](features/authentication.md#machine-to-machine-client-credentials)) |
 | Enterprise-managed authorization (SEP-990) | `io.modelcontextprotocol/enterprise-managed-authorization` | Not implemented |
 | MCP Apps (SEP-1865) | `io.modelcontextprotocol/ui` | Not declared — a terminal cannot host the sandboxed HTML views; servers fall back to text |
 | Server Cards (SEP-2127) | — (static document) | Not used — mcp2cli connects to a configured endpoint |
@@ -580,7 +580,7 @@ Client-affecting SEPs with status **Final** or **Accepted** (from the [SEP index
 | 973 / 986 | Icons, tool-name format | Final | Supported (passed through) |
 | 1303 | Input validation errors as tool errors | Final | Server-side; `isError` results are shown as tool errors |
 | 1699 | SSE polling via server disconnect | Final | Obsolete in 2026-07-28 (resumability removed) |
-| 1046 | OAuth client credentials (extension) | Final | Not implemented |
+| 1046 | OAuth client credentials (extension) | Final | Supported |
 | 990 | Enterprise-managed authorization (extension) | Final | Not implemented |
 | 1865 | MCP Apps (extension) | Final | Not applicable to a terminal client |
 | 2127 | Server Cards (extension) | Final | Not used |
@@ -601,7 +601,7 @@ message comes from mcp2cli itself. CI runs, on every push and pull request:
 |---|---|
 | `--requirements 2025-11-25` (the revision's required client scenarios, on its stateful wire) | **All pass** |
 | `--requirements 2026-07-28` (the revision's required client scenarios, on its stateless wire) | **All pass** |
-| `--suite all` (every client scenario, including extensions and 2025-03-26 back-compat) | **All pass** except the six optional auth extensions listed in [`tests/conformance/expected-failures.yml`](../tests/conformance/expected-failures.yml) |
+| `--suite all` (every client scenario, including extensions and 2025-03-26 back-compat) | **All pass** except the four optional auth extensions listed in [`tests/conformance/expected-failures.yml`](../tests/conformance/expected-failures.yml) |
 
 Covered along the way: the initialize handshake and stateless request
 metadata; tool calls; elicitation defaults; SSE resumption; Multi Round-Trip
@@ -617,10 +617,10 @@ Run it locally: see [`tests/conformance/README.md`](../tests/conformance/README.
 
 ## Known gaps
 
-- **Authorization (OAuth 2.1) flows.** `auth login` implements MCP 2026-07-28 authorization for streamable-HTTP servers (pre-registered clients, Client ID Metadata Documents, DCR, issuer-bound credentials, RFC 9207 `iss` checks, refresh tokens, and `insufficient_scope` step-up). Remaining gaps are `private_key_jwt` client authentication and the `client_credentials` grant — see [`docs/features/authentication.md`](features/authentication.md) for the current matrix.
+- **Authorization (OAuth 2.1) flows.** `auth login` implements MCP 2026-07-28 authorization for streamable-HTTP servers (pre-registered clients, Client ID Metadata Documents, DCR, issuer-bound credentials, RFC 9207 `iss` checks, refresh tokens, and `insufficient_scope` step-up). Machine-to-machine clients use the `client_credentials` grant with a secret or `private_key_jwt`. See [`docs/features/authentication.md`](features/authentication.md) for the current matrix.
 - **Multi-root `notifications/roots/list_changed` debouncing.** Clients may spam the server if root config is hot-reloaded in a tight loop; there is no built-in debounce window.
 - **Long-lived streams.** `watch` and `events stream` need a direct connection; while `mcp2cli daemon` serves a config they report that instead of streaming through it. They send the current bearer token but do not run the 401 refresh / 403 step-up recovery that ordinary requests get. Trace context is read from the CLI's environment, so daemon-routed requests carry the daemon's (usually none).
-- **Auth extensions.** The OAuth client-credentials (SEP-1046), enterprise-managed authorization (SEP-990), DPoP and workload-identity (JWT bearer) extensions, and `private_key_jwt` client authentication, are not implemented. These are the only conformance scenarios mcp2cli fails; none is required by a specification revision.
+- **Auth extensions.** The enterprise-managed authorization (SEP-990), DPoP and workload-identity (JWT bearer) extensions are not implemented. These are the only conformance scenarios mcp2cli fails; none is required by a specification revision.
 - **MCP Apps.** `io.modelcontextprotocol/ui` is not declared, so servers fall back to plain tool results; app-only tools (`_meta.ui.visibility: ["app"]`) are still listed as ordinary commands.
 
 Found a gap not listed here? File an issue — the intent is to track spec coverage accurately.
