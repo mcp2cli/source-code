@@ -1,3 +1,13 @@
+## 0.2.5 (2026-12-09)
+
+### Fixes
+
+- report why a named config failed to load instead of "not found"
+
+### ❤️ Thank You
+
+- Andrii Tsok
+
 ## 0.2.4 (2026-12-08)
 
 ### Features
