@@ -341,6 +341,15 @@ fn resolve_runtime_selection(
                     return Err(error);
                 }
 
+                // The config exists but is invalid (bad YAML, a bad
+                // `MCP2CLI_*` override…): report that instead of falling
+                // back to the active config and calling it "not found".
+                if layout.named_config_path(&config_name).exists() {
+                    return Err(
+                        error.context(format!("config '{config_name}' could not be loaded"))
+                    );
+                }
+
                 let Some(selection) = load_active_config(layout)? else {
                     return Err(missing_active_config_error(&config_name, &error));
                 };
