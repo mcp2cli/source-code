@@ -1802,6 +1802,7 @@ async fn auth_login(context: &AppContext, scopes: Option<String>) -> Result<Comm
         );
         options.browser_open_command = context.config.auth.browser_open_command.clone();
         options.auth = context.config.auth.clone();
+        options.headers = context.config.server.headers.clone();
         options.registration_store = Some((
             context.services.token_store.as_ref().clone(),
             context.config_name.clone(),

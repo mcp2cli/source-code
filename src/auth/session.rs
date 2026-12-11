@@ -46,6 +46,8 @@ pub struct AuthSession {
     store: TokenStore,
     auth: AuthConfig,
     endpoint: String,
+    /// `server.headers`, for the OAuth probe of the endpoint.
+    headers: std::collections::BTreeMap<String, String>,
     client_name: String,
     browser_open_command: Option<String>,
     timeout: Duration,
@@ -105,6 +107,7 @@ impl AuthSession {
             store,
             auth: config.config.auth.clone(),
             endpoint: config.config.server.endpoint.clone().unwrap_or_default(),
+            headers: config.config.server.headers.clone(),
             client_name,
             browser_open_command: config.config.auth.browser_open_command.clone(),
             timeout: Duration::from_secs(config.config.defaults.timeout_seconds.max(1)),
@@ -282,6 +285,7 @@ impl AuthSession {
         );
         options.browser_open_command = self.browser_open_command.clone();
         options.auth = self.auth.clone();
+        options.headers = self.headers.clone();
         options.registration_store = Some((self.store.clone(), self.config_name.clone()));
         options.extra_scopes = Some(required.clone());
         options.previous = current;
@@ -317,6 +321,7 @@ impl AuthSession {
             self.timeout,
         );
         options.auth = self.auth.clone();
+        options.headers = self.headers.clone();
         options.extra_scopes = extra_scopes;
         options.previous = self.current();
         options.client_credentials_only = true;

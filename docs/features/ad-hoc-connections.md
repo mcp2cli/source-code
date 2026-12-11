@@ -28,6 +28,21 @@ mcp2cli --stdio "python my_server.py" echo --message hello
 mcp2cli --stdio "./target/debug/my-server" doctor
 ```
 
+### HTTP with Custom Headers
+
+Send extra request headers with `--header` (repeatable, `Name: value` or
+`Name=value`):
+
+```bash
+mcp2cli --url https://mcp.example.com/mcp \
+  --header "X-Api-Key: $ACME_API_KEY" \
+  --header 'X-Tenant: acme' \
+  ls
+```
+
+See [Custom request headers](transports.md#custom-request-headers) for the
+rules (which headers are reserved, how `Authorization` behaves).
+
 ### Stdio with Environment Variables
 
 Pass environment variables to the subprocess with `--env`:

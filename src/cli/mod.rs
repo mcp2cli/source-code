@@ -217,6 +217,10 @@ pub struct ConfigInitArgs {
     /// MCP protocol version: auto (default), 2026-07-28, or 2025-11-25.
     #[arg(long = "protocol-version")]
     pub protocol_version: Option<String>,
+    /// Extra HTTP header for every request, `Name: value` or `Name=value`
+    /// (repeatable). Values may use `${VAR}` / `${VAR:-default}`.
+    #[arg(long = "header", value_name = "NAME: VALUE")]
+    pub headers: Vec<String>,
     #[arg(long)]
     pub force: bool,
 }

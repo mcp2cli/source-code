@@ -132,7 +132,12 @@ pub fn parse_mcp_shim_name(name: &str) -> Option<(String, String)> {
 /// Ad-hoc transport specification from CLI flags.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdHocTransport {
-    Url(String),
+    Url {
+        url: String,
+        /// Raw `--header` values (`Name: value` / `Name=value`), parsed when
+        /// the ad-hoc config is built.
+        headers: Vec<String>,
+    },
     Stdio {
         command: String,
         env: Vec<(String, String)>,
@@ -261,6 +266,7 @@ fn extract_adhoc_transport(argv: &[OsString]) -> Option<AdHocTransport> {
     let mut url = None;
     let mut stdio_cmd = None;
     let mut env_pairs = Vec::new();
+    let mut headers = Vec::new();
 
     while let Some(value) = iter.next() {
         let Some(token) = value.to_str() else {
@@ -272,6 +278,14 @@ fn extract_adhoc_transport(argv: &[OsString]) -> Option<AdHocTransport> {
             }
             _ if token.starts_with("--url=") => {
                 url = token.strip_prefix("--url=").map(str::to_owned);
+            }
+            "--header" => {
+                if let Some(raw) = iter.next().and_then(|v| v.to_str()) {
+                    headers.push(raw.to_owned());
+                }
+            }
+            _ if token.starts_with("--header=") => {
+                headers.extend(token.strip_prefix("--header=").map(str::to_owned));
             }
             "--stdio" => {
                 stdio_cmd = iter.next().and_then(|v| v.to_str().map(str::to_owned));
@@ -298,7 +312,7 @@ fn extract_adhoc_transport(argv: &[OsString]) -> Option<AdHocTransport> {
     }
 
     if let Some(url) = url {
-        Some(AdHocTransport::Url(url))
+        Some(AdHocTransport::Url { url, headers })
     } else {
         stdio_cmd.map(|command| AdHocTransport::Stdio {
             command,
@@ -307,18 +321,19 @@ fn extract_adhoc_transport(argv: &[OsString]) -> Option<AdHocTransport> {
     }
 }
 
-/// Strip --url, --stdio, and --env flags from argv so remaining args can be re-parsed as commands.
+/// Strip --url, --header, --stdio, and --env flags from argv so remaining args can be re-parsed as commands.
 fn strip_adhoc_flags(argv: &[OsString]) -> Vec<OsString> {
     let mut result = Vec::new();
     let mut iter = argv.iter().peekable();
     while let Some(value) = iter.next() {
         let token = value.to_str().unwrap_or("");
-        // Skip --url/--stdio/--env and their values
-        if matches!(token, "--url" | "--stdio" | "--env") {
+        // Skip --url/--header/--stdio/--env and their values
+        if matches!(token, "--url" | "--header" | "--stdio" | "--env") {
             iter.next(); // skip the value
             continue;
         }
         if token.starts_with("--url=")
+            || token.starts_with("--header=")
             || token.starts_with("--stdio=")
             || token.starts_with("--env=")
         {
@@ -518,7 +533,10 @@ mod tests {
             } => {
                 assert_eq!(
                     transport,
-                    AdHocTransport::Url("https://mcp.example.com/mcp".to_owned())
+                    AdHocTransport::Url {
+                        url: "https://mcp.example.com/mcp".to_owned(),
+                        headers: Vec::new(),
+                    }
                 );
                 // --url and its value should be stripped from forwarded_argv
                 assert!(!forwarded_argv.iter().any(|v| v == "--url"));

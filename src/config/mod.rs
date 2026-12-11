@@ -55,6 +55,8 @@ use figment::{
 use serde::{Deserialize, Serialize};
 use serde_saphyr::figment::Yaml;
 
+pub mod headers;
+
 use crate::{mcp::model::TransportKind, output::OutputFormat};
 
 /// Prefix for environment-variable overrides consumed by `figment`.
@@ -340,6 +342,15 @@ pub struct ServerConfig {
     /// environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept_language: Option<String>,
+    /// Extra HTTP request headers sent on every Streamable HTTP request
+    /// (ignored for stdio). Values may use `${VAR}` / `${VAR:-default}`
+    /// environment references; see [`headers`].
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "headers::deserialize"
+    )]
+    pub headers: BTreeMap<String, String>,
 }
 
 impl ServerConfig {
@@ -348,6 +359,7 @@ impl ServerConfig {
             return Err(anyhow!("server.display_name must not be empty"));
         }
         crate::mcp::protocol::VersionPolicy::parse(self.protocol_version.as_deref())?;
+        headers::validate(&self.headers)?;
         match self.transport {
             TransportKind::StreamableHttp
                 if self
@@ -377,6 +389,7 @@ impl Default for ServerConfig {
             stdio: StdioServerConfig::default(),
             protocol_version: None,
             accept_language: None,
+            headers: BTreeMap::new(),
         }
     }
 }
@@ -916,6 +929,8 @@ pub struct ConfigCreateOptions {
     pub stdio_args: Vec<String>,
     /// MCP protocol version selection (`auto`, `2026-07-28`, `2025-11-25`).
     pub protocol_version: Option<String>,
+    /// Extra HTTP headers (`--header`), already parsed.
+    pub headers: Vec<(String, String)>,
     pub force: bool,
 }
 
@@ -1098,6 +1113,7 @@ pub fn write_named_config(
         .as_deref()
         .filter(|value| !value.trim().is_empty() && *value != "auto")
         .map(ToOwned::to_owned);
+    headers::merge(&mut config.server.headers, options.headers.iter().cloned());
     config.apply_runtime_defaults(layout, &options.name);
     config.validate()?;
 
@@ -1226,6 +1242,7 @@ pub(crate) mod tests {
                 protocol_version: None,
                 stdio_command: None,
                 stdio_args: Vec::new(),
+                headers: Vec::new(),
                 force: false,
             },
         )
@@ -1257,6 +1274,7 @@ pub(crate) mod tests {
                 protocol_version: None,
                 stdio_command: None,
                 stdio_args: Vec::new(),
+                headers: Vec::new(),
                 force: false,
             },
         )
@@ -1453,6 +1471,7 @@ pub(crate) mod tests {
                 protocol_version: None,
                 stdio_command: None,
                 stdio_args: Vec::new(),
+                headers: Vec::new(),
                 force: false,
             },
         )
@@ -1487,6 +1506,7 @@ pub(crate) mod tests {
                 protocol_version: None,
                 stdio_command: None,
                 stdio_args: Vec::new(),
+                headers: Vec::new(),
                 force: false,
             },
         )
@@ -1570,6 +1590,7 @@ pub(crate) mod tests {
                 protocol_version: None,
                 stdio_command: Some("npx".to_owned()),
                 stdio_args: vec!["@modelcontextprotocol/server-everything".to_owned()],
+                headers: Vec::new(),
                 force: false,
             },
         )

@@ -52,7 +52,7 @@ Full install guide: [docs/files/INSTALL.md](INSTALL.md)
 
 ## Transports
 
-- `streamable_http` — JSON-RPC over HTTP with SSE streaming
+- `streamable_http` — JSON-RPC over HTTP with SSE streaming; custom request headers via `server.headers` (values may use `${VAR}`), `--header` with `--url`, or `MCP2CLI_SERVER__HEADERS__<NAME>`
 - `stdio` — spawn a local subprocess server
 - Demo (offline, `*.invalid` endpoint) — no server needed
 

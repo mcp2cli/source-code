@@ -1503,3 +1503,161 @@ fn cold_start_help_against_a_silent_server_returns_within_the_timeout() {
         started.elapsed()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Custom HTTP headers (server.headers / --header)
+// ---------------------------------------------------------------------------
+
+/// Accept HTTP connections on a localhost port in the background and record
+/// each request head (lowercased). Every request gets a `500`, so the CLI
+/// fails after its first attempts; the tests only inspect what was sent.
+fn header_capture_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf).to_ascii_lowercase());
+            let _ = stream.write_all(
+                b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn adhoc_header_flags_are_sent_to_the_server() {
+    let fixture = TestFixture::new();
+    let (url, seen) = header_capture_server();
+
+    let mut cmd = mcp2cli_cmd(&fixture);
+    cmd.args([
+        "--url",
+        &url,
+        "--header",
+        "X-Tenant: acme",
+        "--header=IJ_MCP_SERVER_PROJECT_PATH=/work/app",
+        "ls",
+    ]);
+    cmd.timeout(std::time::Duration::from_secs(30));
+    // The canned 500s make discovery come back empty; only the wire matters.
+    let _ = cmd.output();
+
+    let requests = seen.lock().unwrap().clone();
+    assert!(!requests.is_empty(), "no request reached the server");
+    for request in &requests {
+        assert!(request.contains("x-tenant: acme"), "{request}");
+        assert!(
+            request.contains("ij_mcp_server_project_path: /work/app"),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn config_headers_expand_env_and_accept_env_overrides() {
+    let fixture = TestFixture::new();
+    let (url, seen) = header_capture_server();
+    let config_dir = fixture.config_dir().join("configs");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("idea.yaml"),
+        format!(
+            "schema_version: 1\nserver:\n  transport: streamable_http\n  endpoint: {url}\n  headers:\n    IJ_MCP_SERVER_PROJECT_PATH: ${{TEST_PROJECT_DIR}}\n    X-Region: ${{TEST_REGION:-eu}}\n"
+        ),
+    )
+    .unwrap();
+
+    let mut cmd = mcp2cli_cmd(&fixture);
+    cmd.env("TEST_PROJECT_DIR", "/home/me/proj");
+    cmd.env_remove("TEST_REGION");
+    cmd.env("MCP2CLI_SERVER__HEADERS__X_TRACE", "42");
+    cmd.args(["idea", "ls"]);
+    cmd.timeout(std::time::Duration::from_secs(30));
+    let _ = cmd.output();
+
+    let requests = seen.lock().unwrap().clone();
+    assert!(!requests.is_empty(), "no request reached the server");
+    let first = &requests[0];
+    assert!(
+        first.contains("ij_mcp_server_project_path: /home/me/proj"),
+        "{first}"
+    );
+    assert!(first.contains("x-region: eu"), "{first}");
+    assert!(first.contains("x_trace: 42"), "{first}");
+}
+
+#[test]
+fn unset_header_variable_is_reported_before_connecting() {
+    let fixture = TestFixture::new();
+    let (url, seen) = header_capture_server();
+    let config_dir = fixture.config_dir().join("configs");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("gw.yaml"),
+        format!(
+            "schema_version: 1\nserver:\n  transport: streamable_http\n  endpoint: {url}\n  headers:\n    X-Api-Key: ${{MCP2CLI_TEST_UNSET_KEY}}\n"
+        ),
+    )
+    .unwrap();
+
+    let mut cmd = mcp2cli_cmd(&fixture);
+    cmd.env_remove("MCP2CLI_TEST_UNSET_KEY");
+    cmd.args(["gw", "ls"]);
+    cmd.timeout(std::time::Duration::from_secs(30));
+    cmd.assert().failure().stderr(predicate::str::contains(
+        "MCP2CLI_TEST_UNSET_KEY is not set",
+    ));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn config_init_stores_header_flags() {
+    let fixture = TestFixture::new();
+    let mut cmd = mcp2cli_cmd(&fixture);
+    cmd.args([
+        "config",
+        "init",
+        "--name",
+        "idea",
+        "--endpoint",
+        "http://127.0.0.1:64342/stream",
+        "--header",
+        "IJ_MCP_SERVER_PROJECT_PATH: ${PWD}",
+    ]);
+    cmd.assert().success();
+    let yaml = std::fs::read_to_string(fixture.config_dir().join("configs/idea.yaml")).unwrap();
+    assert!(
+        yaml.contains("IJ_MCP_SERVER_PROJECT_PATH: ${PWD}"),
+        "{yaml}"
+    );
+
+    let mut bad = mcp2cli_cmd(&fixture);
+    bad.args([
+        "config",
+        "init",
+        "--name",
+        "bad",
+        "--endpoint",
+        "http://x/mcp",
+        "--header",
+        "Mcp-Method: x",
+    ]);
+    bad.assert()
+        .failure()
+        .stderr(predicate::str::contains("managed by mcp2cli"));
+}
