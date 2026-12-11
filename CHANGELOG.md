@@ -1,3 +1,13 @@
+## 0.2.7 (2026-12-11)
+
+### Features
+
+- custom HTTP request headers for Streamable HTTP servers
+
+### ❤️ Thank You
+
+- Andrii Tsok
+
 ## 0.2.6 (2026-12-09)
 
 ### Features
