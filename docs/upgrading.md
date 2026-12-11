@@ -2,6 +2,15 @@
 
 Behavior changes worth knowing about when moving between mcp2cli releases.
 
+## 0.2.6 → 0.2.7
+
+- Custom HTTP request headers for Streamable HTTP servers: `server.headers`
+  in a config (values may use `${VAR}` / `${VAR:-default}`),
+  `MCP2CLI_SERVER__HEADERS__<NAME>` per run, `--header` with `--url`, and
+  `config init --header`. See
+  [Custom request headers](features/transports.md#custom-request-headers).
+  Existing configs are unaffected.
+
 ## 0.2.4 → 0.2.6
 
 - OAuth `client_credentials` (machine-to-machine) clients: a pre-registered

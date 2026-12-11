@@ -246,6 +246,11 @@ impl RuntimeHost {
                             endpoint: args.endpoint,
                             stdio_command: args.stdio_command,
                             stdio_args: args.stdio_args,
+                            headers: args
+                                .headers
+                                .iter()
+                                .map(|raw| crate::config::headers::parse_flag(raw))
+                                .collect::<Result<_>>()?,
                             force: args.force,
                         },
                     )?;

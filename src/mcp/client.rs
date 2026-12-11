@@ -42,7 +42,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{Method, Request, StatusCode, header};
@@ -504,8 +504,17 @@ pub async fn build_client(
         ClientMode::StreamableHttp => {
             let config =
                 config.ok_or_else(|| anyhow!("missing config for streamable HTTP MCP client"))?;
-            let auth = load_auth_session(layout, config).await;
-            let bearer_token = auth.access_token();
+            let server_headers = &config.config.server.headers;
+            let headers = crate::config::headers::resolve(server_headers)
+                .with_context(|| format!("config '{}': invalid server.headers", config.name))?;
+            // A configured `Authorization` header is the credential: OAuth
+            // stays out of the way (no stored token, no login on 401).
+            let auth = if crate::config::headers::has_authorization(server_headers) {
+                None
+            } else {
+                Some(load_auth_session(layout, config).await)
+            };
+            let bearer_token = auth.as_ref().and_then(|auth| auth.access_token());
             let policy = VersionPolicy::parse(config.config.server.protocol_version.as_deref())?;
             let log_level = load_server_log_level(layout, config).await;
             let client = StreamableHttpMcpClient::new(
@@ -518,7 +527,11 @@ pub async fn build_client(
                 log_level,
             )?
             .with_accept_language(config.config.server.accept_language.clone())
-            .with_auth_session(auth);
+            .with_headers(headers);
+            let client = match auth {
+                Some(auth) => client.with_auth_session(auth),
+                None => client,
+            };
             Ok(Box::new(match branded_client_info(config) {
                 Some((name, version)) => client.with_client_info(name, version),
                 None => client,
@@ -639,6 +652,9 @@ pub struct StreamableHttpMcpClient {
     /// OAuth session: supplies the current token and handles 401 refresh /
     /// 403 `insufficient_scope` step-up. Takes precedence over `bearer_token`.
     auth: Option<std::sync::Arc<crate::auth::session::AuthSession>>,
+    /// Custom headers from `server.headers` / `--header`, already resolved.
+    /// When they include `Authorization`, no bearer token is added.
+    extra_headers: Vec<(http::HeaderName, http::HeaderValue)>,
 }
 
 /// The `clientInfo` a config's branding asks servers to see, if any.
@@ -1274,7 +1290,20 @@ impl StreamableHttpMcpClient {
             next_request_id: Mutex::new(1),
             bearer_token,
             auth: None,
+            extra_headers: Vec::new(),
         })
+    }
+
+    /// Send these headers on every request to the MCP endpoint.
+    pub fn with_headers(mut self, headers: Vec<(http::HeaderName, http::HeaderValue)>) -> Self {
+        self.extra_headers = headers;
+        self
+    }
+
+    fn has_custom_authorization(&self) -> bool {
+        self.extra_headers
+            .iter()
+            .any(|(name, _)| name == header::AUTHORIZATION)
     }
 
     /// Attach the OAuth session that owns this client's access token.
@@ -1731,7 +1760,11 @@ impl StreamableHttpMcpClient {
         for (name, value) in &wire_headers.params {
             builder = builder.header(format!("mcp-param-{}", name), value.as_str());
         }
+        for (name, value) in &self.extra_headers {
+            builder = builder.header(name, value);
+        }
         let token = match &self.auth {
+            _ if self.has_custom_authorization() => None,
             Some(auth) => auth.access_token(),
             None => self.bearer_token.clone(),
         };
@@ -4489,6 +4522,7 @@ mod tests {
                     stdio: StdioServerConfig::default(),
                     protocol_version: None,
                     accept_language: None,
+                    headers: Default::default(),
                 },
                 defaults: DefaultsConfig::default(),
                 logging: LoggingConfig::default(),
@@ -4671,6 +4705,78 @@ mod tests {
             lower.contains("authorization: bearer tok-abc"),
             "expected bearer header in request, got:\n{request}"
         );
+    }
+
+    #[tokio::test]
+    async fn streamable_http_client_sends_custom_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(capture_one_http_request(listener));
+
+        let headers = crate::config::headers::resolve(
+            &[(
+                "IJ_MCP_SERVER_PROJECT_PATH".to_owned(),
+                "/work/app".to_owned(),
+            )]
+            .into(),
+        )
+        .expect("headers resolve");
+        let client = StreamableHttpMcpClient::new(
+            "work".to_owned(),
+            format!("http://{addr}/mcp"),
+            Some("tok-abc".to_owned()),
+            VersionPolicy::Auto,
+            None,
+        )
+        .expect("client should build")
+        .with_headers(headers);
+        let session = client.session.lock().await.clone();
+        client
+            .send_http_message(b"{}", &WireHeaders::legacy(&session, false))
+            .await
+            .expect("request should round-trip");
+
+        let lower = server.await.expect("server task").to_ascii_lowercase();
+        assert!(
+            lower.contains("ij_mcp_server_project_path: /work/app"),
+            "{lower}"
+        );
+        assert!(lower.contains("authorization: bearer tok-abc"), "{lower}");
+    }
+
+    #[tokio::test]
+    async fn custom_authorization_header_replaces_the_bearer_token() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(capture_one_http_request(listener));
+
+        let headers = crate::config::headers::resolve(
+            &[("Authorization".to_owned(), "ApiKey k-1".to_owned())].into(),
+        )
+        .expect("headers resolve");
+        let client = StreamableHttpMcpClient::new(
+            "work".to_owned(),
+            format!("http://{addr}/mcp"),
+            Some("tok-abc".to_owned()),
+            VersionPolicy::Auto,
+            None,
+        )
+        .expect("client should build")
+        .with_headers(headers);
+        let session = client.session.lock().await.clone();
+        client
+            .send_http_message(b"{}", &WireHeaders::legacy(&session, false))
+            .await
+            .expect("request should round-trip");
+
+        let lower = server.await.expect("server task").to_ascii_lowercase();
+        assert!(lower.contains("authorization: apikey k-1"), "{lower}");
+        assert!(!lower.contains("bearer"), "{lower}");
+        assert_eq!(lower.matches("authorization:").count(), 1, "{lower}");
     }
 
     #[tokio::test]

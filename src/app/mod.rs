@@ -285,7 +285,7 @@ fn resolve_runtime_selection(
             forwarded_argv,
             transport,
         } => {
-            let (config, config_name) = build_adhoc_config(&transport);
+            let (config, config_name) = build_adhoc_config(&transport)?;
             let resolved = Arc::new(ResolvedAppConfig {
                 name: config_name.clone(),
                 path: PathBuf::from("<ad-hoc>"),
@@ -430,13 +430,21 @@ fn should_route_host_to_active(argv: &[OsString]) -> bool {
 }
 
 /// Build an ephemeral AppConfig from ad-hoc transport flags.
-fn build_adhoc_config(transport: &AdHocTransport) -> (AppConfig, String) {
-    match transport {
-        AdHocTransport::Url(url) => {
+fn build_adhoc_config(transport: &AdHocTransport) -> Result<(AppConfig, String)> {
+    Ok(match transport {
+        AdHocTransport::Url { url, headers } => {
             let name = url::Url::parse(url)
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_else(|| "adhoc".to_owned());
+            let mut parsed = std::collections::BTreeMap::new();
+            crate::config::headers::merge(
+                &mut parsed,
+                headers
+                    .iter()
+                    .map(|raw| crate::config::headers::parse_flag(raw))
+                    .collect::<Result<Vec<_>>>()?,
+            );
             let config = AppConfig {
                 server: ServerConfig {
                     display_name: format!("Ad-hoc HTTP: {}", url),
@@ -445,6 +453,7 @@ fn build_adhoc_config(transport: &AdHocTransport) -> (AppConfig, String) {
                     stdio: StdioServerConfig::default(),
                     protocol_version: None,
                     accept_language: None,
+                    headers: parsed,
                 },
                 ..AppConfig::default()
             };
@@ -475,12 +484,13 @@ fn build_adhoc_config(transport: &AdHocTransport) -> (AppConfig, String) {
                     },
                     protocol_version: None,
                     accept_language: None,
+                    headers: Default::default(),
                 },
                 ..AppConfig::default()
             };
             (config, name)
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -513,6 +523,7 @@ mod tests {
                 endpoint: Some("https://example.com/mcp".to_owned()),
                 stdio_command: None,
                 stdio_args: Vec::new(),
+                headers: Vec::new(),
                 force: false,
             },
         )
@@ -562,6 +573,7 @@ mod tests {
                 endpoint: Some("https://example.com/mcp".to_owned()),
                 stdio_command: None,
                 stdio_args: Vec::new(),
+                headers: Vec::new(),
                 force: false,
             },
         )
@@ -649,6 +661,7 @@ mod tests {
                 endpoint: Some("https://example.com/mcp".to_owned()),
                 stdio_command: None,
                 stdio_args: Vec::new(),
+                headers: Vec::new(),
                 force: false,
             },
         )

@@ -84,6 +84,69 @@ server:
   protocol_version: "2026-07-28"   # or "2025-11-25", or auto (default)
 ```
 
+### Custom request headers
+
+Some servers need extra headers on every request: a gateway API key, a tenant
+id, or a routing hint. Set them under `server.headers`:
+
+```yaml
+server:
+  transport: streamable_http
+  endpoint: https://mcp.example.com/mcp
+  headers:
+    X-Tenant: acme
+    X-Api-Key: ${ACME_API_KEY}            # read from the environment
+    X-Region: ${ACME_REGION:-eu-west-1}   # with a fallback
+```
+
+- **Environment references** are resolved each time the CLI connects:
+  `${VAR}` (an error naming `VAR` when it is unset), `${VAR:-default}` (the
+  default when unset or empty), and `$$` for a literal `$`. Keep secrets in
+  the environment rather than in the file.
+- **Per run:** `MCP2CLI_SERVER__HEADERS__<NAME>=<value>` adds or replaces a
+  header for one invocation. Environment names cannot contain `-`, so this
+  suits names like `IJ_MCP_SERVER_PROJECT_PATH`; for dashed names, reference
+  a variable from the config instead (`X-Tenant: ${TENANT}`).
+- **Ad hoc:** `mcp2cli --url <URL> --header 'Name: value' …` (repeatable;
+  `Name=value` works too).
+- **At creation:** `mcp2cli config init … --header 'Name: value'` stores the
+  header in the new config. Quote `${…}` in single quotes so your shell keeps
+  it for mcp2cli to resolve later.
+- **`Authorization`** may be set. It is then the credential: mcp2cli sends no
+  OAuth bearer token and does not start a login when the server answers
+  `401`. Use it for static API keys (`Authorization: Bearer ${API_TOKEN}`).
+- Headers mcp2cli manages for the protocol cannot be overridden:
+  `Content-Type`, `Accept`, `Content-Length`, `Host`, `Last-Event-ID`, any
+  `Mcp-*` header, and hop-by-hop headers. Header names are case-insensitive.
+- Headers are sent on every request to the MCP endpoint, including the
+  unauthenticated probe that starts an OAuth login. They are never sent to
+  authorization servers. They are ignored for stdio servers (use
+  `server.stdio.env`).
+- A running [daemon](daemon-mode.md) resolves `${VAR}` once, when it starts.
+
+#### Example: JetBrains IDEs with several projects open
+
+The MCP server built into IntelliJ IDEA and other JetBrains IDEs serves every
+open project. The `IJ_MCP_SERVER_PROJECT_PATH` header selects which one a
+request is for. Copy the Streamable HTTP URL from *Settings → Tools → MCP
+Server*, then either pin a config per project:
+
+```bash
+mcp2cli config init --name idea-api --endpoint <URL from the IDE> \
+  --header 'IJ_MCP_SERVER_PROJECT_PATH: /home/me/src/api'
+```
+
+or let one config follow the directory you run it in:
+
+```bash
+mcp2cli config init --name idea --endpoint <URL from the IDE> \
+  --header 'IJ_MCP_SERVER_PROJECT_PATH: ${PWD}'
+cd ~/src/web && idea ls        # targets the "web" project
+```
+
+Override it for a single run with
+`MCP2CLI_SERVER__HEADERS__IJ_MCP_SERVER_PROJECT_PATH=/path idea ls`.
+
 ### Authentication
 
 Add an `Authorization` header automatically via `auth login`:

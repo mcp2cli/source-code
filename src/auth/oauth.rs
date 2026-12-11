@@ -48,6 +48,9 @@ pub struct OAuthLoginOptions {
     /// Only a `client_credentials` grant may be used: fail instead of
     /// starting a browser login (runtime re-acquisition).
     pub client_credentials_only: bool,
+    /// `server.headers`, sent on the unauthenticated probe of the MCP
+    /// endpoint (a gateway may route or admit requests by them).
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 impl OAuthLoginOptions {
@@ -62,6 +65,7 @@ impl OAuthLoginOptions {
             extra_scopes: None,
             previous: None,
             client_credentials_only: false,
+            headers: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -155,7 +159,8 @@ pub fn login(options: OAuthLoginOptions) -> Result<OAuthLoginResult> {
     // same corporate TLS-inspection proxies the MCP transport does.
     let agent = crate::tls::http_agent(options.timeout, None);
 
-    let challenge = probe_challenge(&agent, endpoint_url.as_str())?;
+    let probe_headers = crate::config::headers::resolve(&options.headers)?;
+    let challenge = probe_challenge(&agent, endpoint_url.as_str(), &probe_headers)?;
     let (protected, metadata) = match discover_protected_resource(
         &agent,
         &endpoint_url,
@@ -636,7 +641,11 @@ fn register_dynamic(
 /// Streamable HTTP servers commonly serve nothing else at the endpoint, so a
 /// `GET` can answer `404`/`405` without the challenge. A server that
 /// challenges only `GET` is still covered by the fallback.
-fn probe_challenge(agent: &ureq::Agent, endpoint: &str) -> Result<Option<BearerChallenge>> {
+fn probe_challenge(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    headers: &[(http::HeaderName, http::HeaderValue)],
+) -> Result<Option<BearerChallenge>> {
     let version = crate::mcp::protocol::MCP_PROTOCOL_VERSION_MODERN;
     let probe = serde_json::json!({
         "jsonrpc": "2.0",
@@ -644,8 +653,11 @@ fn probe_challenge(agent: &ureq::Agent, endpoint: &str) -> Result<Option<BearerC
         "method": "server/discover",
         "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": version } },
     });
-    let posted = agent
-        .post(endpoint)
+    let mut post = agent.post(endpoint);
+    for (name, value) in headers {
+        post = post.header(name, value);
+    }
+    let posted = post
         .header("accept", "application/json, text/event-stream")
         .header("mcp-protocol-version", version)
         .header("mcp-method", "server/discover")
@@ -662,11 +674,11 @@ fn probe_challenge(agent: &ureq::Agent, endpoint: &str) -> Result<Option<BearerC
             ));
         }
     }
-    match agent
-        .get(endpoint)
-        .header("accept", "text/event-stream")
-        .call()
-    {
+    let mut get = agent.get(endpoint);
+    for (name, value) in headers {
+        get = get.header(name, value);
+    }
+    match get.header("accept", "text/event-stream").call() {
         Ok(response) => Ok(bearer_challenge(&response)),
         Err(error) => Err(anyhow!(
             "failed to probe MCP endpoint for auth challenge: {error}"

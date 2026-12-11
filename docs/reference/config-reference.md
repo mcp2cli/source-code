@@ -28,6 +28,9 @@ server:
   endpoint: "http://localhost:3001/mcp"      # Required for streamable_http transport
   protocol_version: auto                     # auto | 2026-07-28 | 2025-11-25
   accept_language: null                      # e.g. "de-CH, en;q=0.5" (2026-07-28 servers)
+  headers:                                   # Extra HTTP request headers (streamable_http only)
+    X-Tenant: acme
+    X-Api-Key: ${ACME_API_KEY}               # ${VAR} / ${VAR:-default} from the environment
   stdio:
     command: "npx"                           # Subprocess command (required for stdio)
     args:                                    # Subprocess arguments
@@ -171,6 +174,22 @@ en;q=0.5`. Sent to MCP 2026-07-28 servers on every request as
 `_meta["io.modelcontextprotocol/acceptLanguage"]` (SEP-2792). mcp2cli never
 derives it from your locale; leave it unset to send nothing. Servers that do
 not support the convention ignore it.
+
+#### `server.headers`
+
+| Type | Default |
+|------|---------|
+| `map<string, string>` | `{}` |
+
+Extra HTTP headers sent on every request to a Streamable HTTP server — API
+keys for a gateway, tenant ids, routing hints such as JetBrains IDEs'
+`IJ_MCP_SERVER_PROJECT_PATH`. Values may reference the environment with
+`${VAR}`, `${VAR:-default}` (and `$$` for a literal `$`), resolved when the
+CLI connects; an unset `${VAR}` without a default is an error. A custom
+`Authorization` header replaces OAuth for that server. `Content-Type`,
+`Accept`, `Host`, `Last-Event-ID`, `Mcp-*` and hop-by-hop headers are
+reserved. Override per run with `MCP2CLI_SERVER__HEADERS__<NAME>`. See
+[Custom request headers](../features/transports.md#custom-request-headers).
 
 #### `server.endpoint`
 

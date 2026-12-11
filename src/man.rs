@@ -520,7 +520,10 @@ No server connection is required.",
         &mut out,
         "  [--endpoint \\fIURL\\fR]  [--stdio-command \\fICMD\\fR] \\\\",
     );
-    ln(&mut out, "  [--stdio-arg \\fIARG\\fR]...  [--force]");
+    ln(
+        &mut out,
+        "  [--stdio-arg \\fIARG\\fR]...  [--header \\fI'NAME: VALUE'\\fR]...  [--force]",
+    );
     ln(&mut out, ".fi");
     ln(&mut out, ".TP");
     ln(&mut out, "\\fB--name\\fR \\fINAME\\fR");
@@ -548,6 +551,12 @@ No server connection is required.",
     ln(
         &mut out,
         "Additional argument(s) passed to the stdio subprocess. Repeatable.",
+    );
+    ln(&mut out, ".TP");
+    ln(&mut out, "\\fB--header\\fR \\fI'NAME: VALUE'\\fR");
+    ln(
+        &mut out,
+        "Extra HTTP request header stored in server.headers. Repeatable. Values may use ${VAR} or ${VAR:-default}.",
     );
     ln(&mut out, ".TP");
     ln(&mut out, "\\fB--force\\fR");
