@@ -1661,3 +1661,23 @@ fn config_init_stores_header_flags() {
         .failure()
         .stderr(predicate::str::contains("managed by mcp2cli"));
 }
+
+#[test]
+fn adhoc_flags_for_the_other_transport_are_refused() {
+    let fixture = TestFixture::new();
+
+    let mut stdio = mcp2cli_cmd(&fixture);
+    stdio.args(["--stdio", "true", "--header", "X-Tenant: acme", "ls"]);
+    stdio.timeout(std::time::Duration::from_secs(30));
+    stdio
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--header applies to HTTP servers"));
+
+    let mut http = mcp2cli_cmd(&fixture);
+    http.args(["--url", "http://127.0.0.1:9/mcp", "--env", "A=1", "ls"]);
+    http.timeout(std::time::Duration::from_secs(30));
+    http.assert()
+        .failure()
+        .stderr(predicate::str::contains("--env sets environment variables"));
+}
