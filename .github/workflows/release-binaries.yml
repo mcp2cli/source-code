@@ -76,12 +76,12 @@ jobs:
             cross: false
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.tag }}
 
       - name: Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
 
@@ -89,7 +89,7 @@ jobs:
         if: matrix.cross == true
         run: cargo install --locked cross
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
 
@@ -173,19 +173,40 @@ jobs:
     needs: [plan, build]
     name: Publish to crates.io
     runs-on: ubuntu-latest
+    # crates.io trusted publishing: the trusted-publisher entry on crates.io
+    # names this repo, this workflow file and this environment.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # exchange the job's OIDC identity for a crates.io token
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.tag }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Trusted publishing: a short-lived token minted from this job's OIDC
+      # identity. Transitional: until one release has published this way,
+      # a failure here falls back to the CARGO_REGISTRY_TOKEN secret; then
+      # the fallback and the secret are removed (docs/release.md).
+      - name: Authenticate to crates.io (OIDC)
+        id: auth
+        continue-on-error: true
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
       - name: Publish (idempotent)
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+          AUTH_OUTCOME: ${{ steps.auth.outcome }}
         run: |
+          if [ "$AUTH_OUTCOME" = "success" ]; then
+            echo "Publishing with a crates.io trusted-publishing (OIDC) token"
+          else
+            echo "::warning::crates.io trusted publishing failed; publishing with the CARGO_REGISTRY_TOKEN secret"
+          fi
           set -euo pipefail
           VERSION="${{ needs.plan.outputs.version }}"
           # Short-circuit on re-drives: if this exact version is already
@@ -212,11 +233,11 @@ jobs:
       contents: read
       id-token: write # npm trusted publishing (OIDC) + provenance
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.tag }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
