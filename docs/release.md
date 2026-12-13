@@ -144,6 +144,14 @@ GitHub configuration:
 - Workflow filename: `release-binaries.yml`
 - Environment: `release`
 
+**GitHub side:** protect the `release` environment with *Deployment branches
+and tags → Selected branches and tags*, rule **tag `v*`**. Release events run
+the workflow on the release tag (`refs/tags/v0.2.8`, prereleases
+`v0.3.0-alpha.1`), so `v*` covers every real publish. A manual dispatch must
+then name the tag as its ref, or the environment refuses it:
+`gh workflow run release-binaries.yml --ref v0.2.8 -f tag=v0.2.8`.
+*Re-run failed jobs* keeps the original tag ref and needs nothing extra.
+
 **Transition (current state):** if the token exchange fails, the job falls back
 to the `CARGO_REGISTRY_TOKEN` secret and logs a warning, so releases keep
 working while the registry side is being configured. Once one release log says
