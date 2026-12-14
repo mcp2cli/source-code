@@ -1,5 +1,5 @@
 {
-  "$comment": "Release engine input (tsok engineering practice §8). One project; tags v{version} continue the existing v0.2.x line. afterVersion: the crate_universe digest covers Cargo.toml, so the cut repins in the release commit.",
+  "$comment": "Release engine input (tsok engineering practice \u00a78). One project; tags v{version} continue the existing v0.2.x line. afterVersion: the crate_universe digest covers Cargo.toml, so the cut repins in the release commit.",
   "tagFormat": "v{version}",
   "bumps": {
     "refactor": "patch"
@@ -12,6 +12,10 @@
         {
           "file": "BUILD.bazel",
           "pattern": "^VERSION = \"([^\"]+)\"$"
+        },
+        {
+          "file": "docs/files/llms-full.txt",
+          "pattern": "^- Version: (.+)$"
         }
       ]
     }

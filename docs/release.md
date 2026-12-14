@@ -5,105 +5,75 @@ guide](files/install.md) instead.
 
 ## Shape
 
-One command kicks off a release: the **Release** workflow
-(`.github/workflows/release.yml`) dispatches to the org's reusable
-`nx-cd.yml`, which runs `nx release` inside the repo with the
-right preid for the branch. `nx release`:
+One manual workflow does the whole release: **Release**
+(`.github/workflows/release.yml`), built on the shared `tsok-org/.github`
+v6 actions and Bazel. Inputs: `channel` (`stable`, `rc`, `canary`) and
+`dry-run` (default **on**).
 
-1. Inspects conventional-commit messages since the last matching
-   tag and picks a semver bump (major / minor / patch / prerelease).
-2. Writes the new version into `package.json`.
-3. Runs the `release:postversion` Nx target, which propagates the
-   version into `Cargo.toml`, `Cargo.lock`, and
-   `docs/files/llms-full.txt` (see `tools/release/post-version.mjs`).
-4. Generates `CHANGELOG.md` from the commit log.
-5. Commits the bump (`chore(release): vX.Y.Z`), tags it `vX.Y.Z`,
-   pushes, and creates a GitHub Release.
+1. **plan**: the release engine reads conventional commits since the last
+   `v*` tag and picks the next version (config: `tools/release/projects.json`).
+2. **cut**: writes the version into `Cargo.toml`, `Cargo.lock`, `BUILD.bazel`
+   and `docs/files/llms-full.txt`, repins the Bazel crate lock
+   (`afterVersion`: the crate_universe digest covers `Cargo.toml`), commits
+   `chore(release): vX.Y.Z`, tags `vX.Y.Z` and pushes.
+3. **build**: `bazel build //:dist_<triple>` on GitHub-hosted runners, one
+   `tar.xz` per target. `tools/release/verify-archive.sh` checks that each
+   binary has the right CPU and C library (musl builds must be static).
+4. **packages**: assembles the npm packages (`tools/npm/build.mjs`).
+5. **github-release**: signs and attests the archives and creates the GitHub
+   Release with the notes from the cut.
+6. **publish-npm** and **publish-crates** (environment `release`): trusted
+   publishing over GitHub OIDC. No token is stored. Both skip a version that
+   already exists, so a failed run can be re-run.
 
-Creating the GitHub Release fires the **Release binaries**
-workflow (`.github/workflows/release-binaries.yml`), which builds
-six target triples in parallel, tars them, sha256-sums them, and
-uploads the artifacts plus an aggregated `SHA256SUMS` file to the
-release.
-
-Once every target has built, the same workflow publishes the crate to
-crates.io and the npm packages (`@mcp2cli-dev/cli` plus one
-`@mcp2cli-dev/<os>-<cpu>` package per platform; see `tools/npm/README.md`).
-npm publishing uses trusted publishing: the job's GitHub OIDC identity is
-the credential, every version carries provenance, and the packages refuse
-token publishes. Both publish steps skip versions that already exist, so the
-workflow can be re-run with `gh workflow run release-binaries.yml -f tag=vX.Y.Z`.
+`CHANGELOG.md` keeps the history up to 0.2.7; the release notes of later
+versions are on the GitHub Releases.
 
 `site/public/install.sh` discovers the newest tag via
 `https://github.com/mcp2cli/source-code/releases/latest` and
 pulls the matching archive.
 
-## Branch → channel
+## Channels
 
-| Branch    | preid   | dist_tag | GitHub prerelease |
-|-----------|---------|----------|-------------------|
-| `main`    | *(none)* | `latest` | false             |
-| `next`    | `beta`   | `beta`   | true              |
-| `develop` | `alpha`  | `alpha`  | true              |
+| `channel` | Version      | npm dist-tag | GitHub Release |
+|-----------|--------------|--------------|----------------|
+| `stable`  | `X.Y.Z`      | `latest`     | latest         |
+| `rc`      | `X.Y.Z-rc.N` | `next`       | prerelease     |
+| `canary`  | `X.Y.Z-canary.YYYYMMDD.RUN` | `canary` | prerelease |
 
-Push-to-`main` triggers a stable release; push-to-`develop` or
-`next` cuts an alpha/beta prerelease so those channels stay in
-sync with in-flight work. Manual dispatch of the **Release**
-workflow lets you force a dry-run or a first-release regardless of
-recent commits.
+## Dry run
 
-## First release
-
-The first ever tag needs `first_release: true` on the manual
-dispatch, otherwise `nx release` tries to read conventional
-commits starting from the previous tag (which doesn't exist) and
-bails. Go to **Actions → Release → Run workflow**, tick
-*first_release*, leave *dry_run* off, and submit.
-
-## Dry-run
-
-Before any tag lands, run:
-
-```bash
-pnpm nx release --dry-run
-```
-
-locally. It prints the version it would pick, the changelog it
-would write, and the commits / tags it would push. Nothing
-touches the remote. CI equivalent: dispatch **Release** with
-*dry_run: true*.
+A dry run (the default) runs every step except the push and the publish:
+the cut writes the planned version without a commit, the builds and the npm
+packages use that version, `npm publish` and `cargo publish` run with
+`--dry-run`. Nothing reaches the remote. Read the run summary for the
+planned version.
 
 ## Build targets
 
-`release-binaries.yml` currently ships:
+| Triple | Runner | Binary |
+|---|---|---|
+| `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | dynamic (glibc) |
+| `x86_64-unknown-linux-musl` | `ubuntu-24.04` | static |
+| `aarch64-unknown-linux-musl` | `ubuntu-24.04` (cross) | static |
+| `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | dynamic (glibc) |
+| `aarch64-apple-darwin` | `macos-15` | Mach-O arm64 |
+| `x86_64-apple-darwin` | `macos-15` (cross) | Mach-O x86_64 |
 
-- `x86_64-unknown-linux-gnu`
-- `x86_64-unknown-linux-musl`
-- `aarch64-unknown-linux-gnu`
-- `aarch64-unknown-linux-musl`
-- `x86_64-apple-darwin` (macOS 13)
-- `aarch64-apple-darwin` (macOS 14)
+Build one locally: `bazel build //:dist_<triple> --config=<triple>`.
 
 Windows is not yet supported — `daemon` mode depends on Unix
 sockets (`src/runtime/daemon.rs`) and symlink install uses
 `#[cfg(unix)]` blocks. Add a Windows target only after those
 codepaths grow fallbacks.
 
-Cross-compilation for Linux targets uses
-[`cross`](https://github.com/cross-rs/cross) inside a container;
-macOS targets build natively on the matching runner.
+The musl builds use the hermetic `toolchains_musl` compiler, so they
+need no system packages.
 
-## Re-driving a failed matrix job
+## Re-driving a failed job
 
-If one target flakes (transient runner issue, registry hiccup),
-re-run just that job:
-
-**Actions → Release binaries → failing run → Re-run failed jobs**.
-
-The `concurrency` guard on the workflow is scoped to the release
-tag, so a re-run for the same tag will serialize behind any
-in-flight attempt and won't double-upload assets thanks to
-`gh release upload --clobber`.
+**Actions → Release → failing run → Re-run failed jobs**. The publish
+steps skip versions that already exist.
 
 ## Yanking a release
 
@@ -114,61 +84,15 @@ in-flight attempt and won't double-upload assets thanks to
    commit `fix: ...` and let the next release cut a `X.Y.Z+1`.
    Don't try to reuse a yanked tag.
 
-## Secrets the Release workflow expects
-
-Provided by the mcp2cli org at the repository or org level:
+## What the Release workflow needs
 
 | Name | Type | Purpose |
 |---|---|---|
-| `OPERATOR_GITHUB_APPLICATION_ID` | variable | GitHub App id that bypasses branch protection on `main` to push the release commit + tag |
+| `OPERATOR_GITHUB_APPLICATION_ID` | variable | GitHub App that pushes the release commit and tag past the `main` protection |
 | `OPERATOR_GITHUB_APP_PRIVATE_KEY` | secret | Private key for the app above |
-| `NX_NO_CLOUD` | secret/variable | Set so Nx runs fully locally in CI — no Nx Cloud today |
-| `CARGO_REGISTRY_TOKEN` | secret | crates.io API token for `cargo publish` (until crates.io trusted publishing is set up — see below) |
+| environment `release` | environment | The publish jobs run in it; deployments only from `main` |
 
-`GITHUB_TOKEN` is always available to workflows; no additional PAT
-is required for asset uploads.
-
-## Moving crates.io to trusted publishing (pending)
-
-npm already publishes with GitHub OIDC and no stored token; crates.io still
-uses the `CARGO_REGISTRY_TOKEN` secret. Switching needs a one-time step by an
-owner of the `mcp2cli` crate on crates.io, so it is not done yet.
-
-1. **On crates.io (crate owner):** sign in, open
-   <https://crates.io/crates/mcp2cli/settings>, and under *Trusted
-   Publishing* add a GitHub configuration:
-   - Repository owner: `mcp2cli`
-   - Repository name: `source-code`
-   - Workflow filename: `release-binaries.yml`
-   - Environment: leave empty
-2. **In this repository:** give the `publish-crate` job an OIDC token and
-   exchange it for a short-lived crates.io token right before publishing:
-
-   ```yaml
-   publish-crate:
-     # …
-     permissions:
-       contents: read
-       id-token: write # crates.io trusted publishing (OIDC)
-     steps:
-       # … checkout, toolchain, cache …
-       - name: Authenticate to crates.io
-         id: crates-io-auth
-         uses: rust-lang/crates-io-auth-action@v1
-       - name: Publish (idempotent)
-         env:
-           CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
-         run: |
-           # … unchanged …
-   ```
-
-3. **Prove it** with the next release: the *Publish to crates.io* job must
-   succeed and the new version must appear on crates.io.
-4. **Clean up:** delete the `CARGO_REGISTRY_TOKEN` repository secret, revoke
-   that token at <https://crates.io/settings/tokens>, and, if the crate
-   settings offer it, require trusted publishing so tokens can no longer
-   publish the crate. Remove the `CARGO_REGISTRY_TOKEN` row above.
-
-Do step 2 only after step 1: without the crates.io configuration the token
-exchange fails and the release cannot publish the crate.
-
+npm and crates.io trust the workflow by OIDC: each of the five npm packages
+and the `mcp2cli` crate lists repository `mcp2cli/source-code`, workflow
+`release.yml` and environment `release` as a trusted publisher. Changing
+that needs a package owner with 2FA.
