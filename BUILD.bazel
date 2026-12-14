@@ -78,8 +78,12 @@ rust_test(
         # integration.rs starts `npx @modelcontextprotocol/server-everything`:
         # it needs Node from the runner and the npm registry, so it runs only
         # in the `network` tier (.bazelrc). Exit plan: pin the server with
-        # rules_js and pass its path like MCP2CLI_TEST_PYTHON.
-        tags = ["integration"] + (["requires-network"] if t == "tests/integration.rs" else []),
+        # rules_js and pass its path like MCP2CLI_TEST_PYTHON. no-sandbox: npx
+        # writes its cache under HOME, which the macOS sandbox denies.
+        tags = ["integration"] + ([
+            "requires-network",
+            "no-sandbox",
+        ] if t == "tests/integration.rs" else []),
         deps = [":mcp2cli_lib"] + all_crate_deps(
             normal = True,
             normal_dev = True,
