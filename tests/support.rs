@@ -63,7 +63,11 @@ events:
         fixture_script: &str,
         protocol_version: Option<&str>,
     ) -> PathBuf {
+        // Absolute at run time: under Bazel CARGO_MANIFEST_DIR is "." (the
+        // runfiles root), and the spawned server runs in another directory.
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("manifest dir should exist")
             .join("tests/fixtures")
             .join(fixture_script);
         let config_dir = self.config_dir().join("configs");

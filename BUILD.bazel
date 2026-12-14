@@ -1,10 +1,11 @@
-# mcp2cli: one library, the CLI binary, and the tests.
+# mcp2cli: one library, the CLI binary, and the tests. Clippy and rustfmt
+# run as aspects (--config=lint, --config=fmt), not as targets here.
 # Third-party deps come from Cargo.toml through crate_universe; versions
 # are never written here. `version` is stamped into CARGO_PKG_VERSION and is
 # written by the release engine (tools/release/projects.json versionFiles).
 
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -78,12 +79,3 @@ rust_test(
         exclude = ["tests/support.rs"],
     )
 ]
-
-rust_clippy(
-    name = "clippy",
-    testonly = True,
-    deps = [
-        ":mcp2cli",
-        ":mcp2cli_lib",
-    ],
-)
