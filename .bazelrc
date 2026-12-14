@@ -24,6 +24,9 @@ build:ci --announce_rc
 build:ci --keep_going
 test:ci --test_env=CI=true
 test:ci --flaky_test_attempts=1
+# Tests that need the network or tools from the runner run only in the
+# `network` tier, never in the hermetic default.
+test:ci --test_tag_filters=-requires-network
 
 # ── Release ──────────────────────────────────────────────────────────────
 build:release --compilation_mode=opt
@@ -44,6 +47,10 @@ build:fmt --output_groups=+rustfmt_checks
 # ── Test tiers (practice §4.6) ───────────────────────────────────────────
 test:unit --test_tag_filters=-integration,-requires-docker,-e2e,-manual
 test:integration --test_tag_filters=integration,-manual
+# Not hermetic: the runner's PATH (node/npx) and the npm registry.
+test:network --test_tag_filters=requires-network,-manual
+test:network --test_env=PATH
+test:network --test_env=HOME
 
 # Must stay the last line.
 try-import %workspace%/.bazelrc.user

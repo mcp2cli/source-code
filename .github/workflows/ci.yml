@@ -50,6 +50,8 @@ jobs:
           github-token: ${{ github.token }}
           cache-key: test
       - run: bazel test //... --config=ci
+      # Tests that start npx and fetch from npm (tag requires-network).
+      - run: bazel test //... --config=ci --config=network
 
   native:
     # The cargo loop must keep working (practice §4.9).
