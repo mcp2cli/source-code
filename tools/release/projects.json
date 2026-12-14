@@ -1,0 +1,14 @@
+{
+  "$comment": "Release engine input (tsok engineering practice §8). One project; tags v{version} continue the existing v0.2.x line.",
+  "tagFormat": "v{version}",
+  "bumps": { "refactor": "patch" },
+  "projects": [
+    {
+      "id": "mcp2cli",
+      "path": ".",
+      "versionFiles": [
+        { "file": "BUILD.bazel", "pattern": "^VERSION = \"([^\"]+)\"$" }
+      ]
+    }
+  ]
+}

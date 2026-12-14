@@ -1,0 +1,89 @@
+# mcp2cli: one library, the CLI binary, and the tests.
+# Third-party deps come from Cargo.toml through crate_universe; versions
+# are never written here. `version` is stamped into CARGO_PKG_VERSION and is
+# written by the release engine (tools/release/projects.json versionFiles).
+
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:private"])
+
+exports_files([
+    "Cargo.toml",
+    "Cargo.lock",
+])
+
+VERSION = "0.2.7"
+
+rust_library(
+    name = "mcp2cli_lib",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    aliases = aliases(),
+    crate_name = "mcp2cli",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = VERSION,
+    deps = all_crate_deps(normal = True),
+)
+
+rust_binary(
+    name = "mcp2cli",
+    srcs = ["src/main.rs"],
+    aliases = aliases(),
+    edition = "2024",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = VERSION,
+    visibility = ["//visibility:public"],
+    deps = [":mcp2cli_lib"] + all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "unit_test",
+    size = "medium",
+    crate = ":mcp2cli_lib",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+# One test crate per tests/*.rs file, as cargo does. support.rs is a module
+# of the test crates, not a test crate itself. assert_cmd finds the binary
+# through CARGO_BIN_EXE_mcp2cli; the fixtures are read relative to the
+# runfiles root, so CARGO_MANIFEST_DIR is "." here.
+[
+    rust_test(
+        name = t[len("tests/"):-len(".rs")] + "_test",
+        size = "medium",
+        srcs = [
+            t,
+            "tests/support.rs",
+        ],
+        aliases = aliases(),
+        crate_root = t,
+        data = [":mcp2cli"] + glob(["tests/fixtures/**"]),
+        edition = "2024",
+        env = {"CARGO_BIN_EXE_mcp2cli": "$(rootpath :mcp2cli)"},
+        proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+        rustc_env = {"CARGO_MANIFEST_DIR": "."},
+        tags = ["integration"],
+        deps = [":mcp2cli_lib"] + all_crate_deps(
+            normal = True,
+            normal_dev = True,
+        ),
+    )
+    for t in glob(
+        ["tests/*.rs"],
+        exclude = ["tests/support.rs"],
+    )
+]
+
+rust_clippy(
+    name = "clippy",
+    testonly = True,
+    deps = [
+        ":mcp2cli",
+        ":mcp2cli_lib",
+    ],
+)

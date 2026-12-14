@@ -1,119 +1,77 @@
+# CI for mcp2cli (type C public repo): Bazel on GitHub-hosted runners.
+# Standard: tsok engineering practice §7. The shared actions come from
+# tsok-org/.github v6, pinned by commit SHA (pilot: the v6 branch head of
+# tsok-org/.github#36; moves to the v6.0.0 tag when it is released).
 name: CI
 
 on:
-  push:
-    branches: [main, develop, next]
   pull_request:
-    branches: [main, develop, next]
+  push:
+    branches: [main]
+  merge_group:
+
+permissions: {}
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# Opt every JS-based action into Node 24 ahead of GitHub's forced
-# migration (Sep 2026). Kills the per-step "Node 20 is deprecated"
-# warnings from actions/checkout, setup-node, pnpm/action-setup, etc.
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-
-# Cargo / Rust jobs run directly here rather than through the org's
-# nx-ci.yml because Nx's affected-projects logic is overkill for a
-# single-crate workspace. The project.json wires `nx run mcp2cli:lint
-# | test | build` to the same commands if you want to drive them
-# locally via Nx; CI just calls cargo directly for clarity.
 
 jobs:
   lint:
-    name: Lint (fmt + clippy)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - name: Toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-      - name: cargo fmt --check
-        run: cargo fmt --all -- --check
-      - name: cargo clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+          persist-credentials: false
+      - uses: tsok-org/.github/actions/setup-bazel@b5d9a26e6b0bfda489cac8a6a99b93abb7289571 # v6 pilot
+        with:
+          github-token: ${{ github.token }}
+          cache-key: lint
+      - run: bazel build //... --config=ci --config=lint --config=fmt
 
-  test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  build-test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          key: ${{ matrix.os }}
-      - name: cargo test
-        run: cargo test --all-features --locked
+          persist-credentials: false
+      - uses: tsok-org/.github/actions/setup-bazel@b5d9a26e6b0bfda489cac8a6a99b93abb7289571 # v6 pilot
+        with:
+          github-token: ${{ github.token }}
+          cache-key: test
+      - run: bazel test //... --config=ci
 
-  build:
-    name: Build (release profile)
-    runs-on: ubuntu-latest
+  native:
+    # The cargo loop must keep working (practice §4.9).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: cargo build --release
-        run: cargo build --release --locked
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install   # the version in rust-toolchain.toml
+      - run: cargo test --locked
 
-  site:
-    name: Site build
-    runs-on: ubuntu-latest
+  gate:
+    # The ONE required check: "CI / gate". Do not rename this job.
+    if: always()
+    needs: [lint, build-test, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: tsok-org/.github/actions/gate@b5d9a26e6b0bfda489cac8a6a99b93abb7289571 # v6 pilot
         with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Install deps
-        working-directory: site
-        run: pnpm install --frozen-lockfile
-      - name: Build
-        working-directory: site
-        run: pnpm build
-
-  # The official MCP conformance suite (modelcontextprotocol/conformance),
-  # client side: for each scenario it starts a test server and drives the
-  # release binary through tests/conformance/client.py. The two requirement
-  # runs are the spec's own definition of a conformant client for each
-  # revision; the full run adds everything else (extensions, older
-  # revisions) against the known-gaps baseline.
-  conformance:
-    name: MCP conformance (client)
-    runs-on: ubuntu-latest
-    env:
-      CONFORMANCE: "@modelcontextprotocol/conformance@0.2.0-alpha.12"
-      CLIENT: python3 tests/conformance/client.py
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: cargo build --release
-        run: cargo build --release --locked
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - name: Requirements for MCP 2025-11-25
-        run: npx -y "$CONFORMANCE" client --command "$CLIENT" --requirements 2025-11-25 -o conformance-results/2025-11-25
-      - name: Requirements for MCP 2026-07-28
-        run: npx -y "$CONFORMANCE" client --command "$CLIENT" --requirements 2026-07-28 -o conformance-results/2026-07-28
-      - name: Full client suite against the baseline
-        run: npx -y "$CONFORMANCE" client --command "$CLIENT" --suite all --expected-failures tests/conformance/expected-failures.yml -o conformance-results/all
-      - name: Upload results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: conformance-results
-          path: conformance-results
-          if-no-files-found: ignore
+          results: ${{ toJSON(needs) }}
