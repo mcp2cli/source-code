@@ -26,8 +26,8 @@ v6 actions and Bazel. Inputs: `channel` (`stable`, `rc`, `canary`) and
    publishing over GitHub OIDC. No token is stored. Both skip a version that
    already exists, so a failed run can be re-run.
 
-`CHANGELOG.md` keeps the history up to 0.2.7; the release notes of later
-versions are on the GitHub Releases.
+The cut also adds the release notes to the top of `CHANGELOG.md` (in the
+release commit).
 
 `site/public/install.sh` discovers the newest tag via
 `https://github.com/mcp2cli/source-code/releases/latest` and
