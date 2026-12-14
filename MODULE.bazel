@@ -12,6 +12,17 @@ bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_pkg", version = "1.4.0")
 bazel_dep(name = "rules_rust", version = "0.75.0")
 
+# Hermetic Python for the integration tests only: their fake MCP servers
+# (tests/fixtures/*.py) run on this interpreter, not on the runner's.
+bazel_dep(name = "rules_python", version = "2.5.2", dev_dependency = True)
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python", dev_dependency = True)
+python.toolchain(
+    is_default = True,
+    python_version = "3.14.10",
+)
+use_repo(python, "python_3_14_10")
+
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(
     edition = "2024",
