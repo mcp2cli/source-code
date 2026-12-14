@@ -1,0 +1,170 @@
+# mcp2cli: one library, the CLI binary, and the tests. Clippy and rustfmt
+# run as aspects (--config=lint, --config=fmt), not as targets here.
+# Third-party deps come from Cargo.toml through crate_universe; versions
+# are never written here. `version` is stamped into CARGO_PKG_VERSION and is
+# written by the release engine (tools/release/projects.json versionFiles).
+
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:private"])
+
+exports_files([
+    "Cargo.toml",
+    "Cargo.lock",
+])
+
+VERSION = "0.2.7"
+
+rust_library(
+    name = "mcp2cli_lib",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    aliases = aliases(),
+    crate_name = "mcp2cli",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = VERSION,
+    deps = all_crate_deps(normal = True),
+)
+
+rust_binary(
+    name = "mcp2cli",
+    srcs = ["src/main.rs"],
+    aliases = aliases(),
+    edition = "2024",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    version = VERSION,
+    visibility = ["//visibility:public"],
+    deps = [":mcp2cli_lib"] + all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "unit_test",
+    size = "medium",
+    crate = ":mcp2cli_lib",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+# One test crate per tests/*.rs file, as cargo does. support.rs is a module
+# of the test crates, not a test crate itself. assert_cmd finds the binary
+# through CARGO_BIN_EXE_mcp2cli; the fixtures are read relative to the
+# runfiles root, so CARGO_MANIFEST_DIR is "." here. The fake servers run on
+# the hermetic Python (MCP2CLI_TEST_PYTHON), not on the runner's python3.
+[
+    rust_test(
+        name = t[len("tests/"):-len(".rs")] + "_test",
+        size = "medium",
+        srcs = [
+            t,
+            "tests/support.rs",
+        ],
+        aliases = aliases(),
+        crate_root = t,
+        data = [
+            ":mcp2cli",
+            "@python_3_14_10//:python3",
+        ] + glob(["tests/fixtures/**"]),
+        edition = "2024",
+        env = {
+            "CARGO_BIN_EXE_mcp2cli": "$(rootpath :mcp2cli)",
+            "MCP2CLI_TEST_PYTHON": "$(rootpath @python_3_14_10//:python3)",
+        },
+        proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+        rustc_env = {"CARGO_MANIFEST_DIR": "."},
+        # integration.rs starts `npx @modelcontextprotocol/server-everything`:
+        # it needs Node from the runner and the npm registry, so it runs only
+        # in the `network` tier (.bazelrc). Exit plan: pin the server with
+        # rules_js and pass its path like MCP2CLI_TEST_PYTHON. no-sandbox: npx
+        # writes its cache under HOME, which the macOS sandbox denies.
+        tags = ["integration"] + ([
+            "requires-network",
+            "no-sandbox",
+        ] if t == "tests/integration.rs" else []),
+        deps = [":mcp2cli_lib"] + all_crate_deps(
+            normal = True,
+            normal_dev = True,
+        ),
+    )
+    for t in glob(
+        ["tests/*.rs"],
+        exclude = ["tests/support.rs"],
+    )
+]
+
+# ── Release archives ─────────────────────────────────────────────────────
+# One archive per shipped triple, with the names and layout that
+# site/public/install.sh and tools/npm/build.mjs read:
+#   mcp2cli-<version>-<triple>.tar.xz
+#     mcp2cli-<version>-<triple>/{mcp2cli,LICENSE,README.md}
+# Build one with its platform config, for example:
+#   bazel build //:dist_x86_64-unknown-linux-musl --config=release --config=x86_64-unknown-linux-musl
+# target_compatible_with keeps `bazel build //...` from packing a host
+# binary under another triple's name.
+
+RELEASE_TRIPLES = {
+    "x86_64-unknown-linux-gnu": [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//platforms/libc:gnu",
+    ],
+    "aarch64-unknown-linux-gnu": [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "//platforms/libc:gnu",
+    ],
+    "x86_64-unknown-linux-musl": [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//platforms/libc:musl",
+    ],
+    "aarch64-unknown-linux-musl": [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "//platforms/libc:musl",
+    ],
+    "aarch64-apple-darwin": [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+    "x86_64-apple-darwin": [
+        "@platforms//os:macos",
+        "@platforms//cpu:x86_64",
+    ],
+}
+
+pkg_files(
+    name = "dist_bin",
+    srcs = [":mcp2cli"],
+    attributes = pkg_attributes(mode = "0755"),
+)
+
+pkg_files(
+    name = "dist_docs",
+    srcs = [
+        "LICENSE",
+        "README.md",
+    ],
+    attributes = pkg_attributes(mode = "0644"),
+)
+
+[
+    pkg_tar(
+        name = "dist_" + triple,
+        srcs = [
+            ":dist_bin",
+            ":dist_docs",
+        ],
+        extension = "tar.xz",
+        out = "mcp2cli-%s-%s.tar.xz" % (VERSION, triple),
+        package_dir = "mcp2cli-%s-%s" % (VERSION, triple),
+        target_compatible_with = constraints,
+        visibility = ["//visibility:public"],
+    )
+    for triple, constraints in RELEASE_TRIPLES.items()
+]

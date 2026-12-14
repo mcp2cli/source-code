@@ -1,0 +1,20 @@
+# The C library of a Linux target. Bazel has no built-in constraint for it,
+# so a gnu and a musl platform would otherwise match the same toolchains.
+# gnu is the default: the host platform and every unmarked platform are gnu.
+
+package(default_visibility = ["//visibility:public"])
+
+constraint_setting(
+    name = "libc",
+    default_constraint_value = ":gnu",
+)
+
+constraint_value(
+    name = "gnu",
+    constraint_setting = ":libc",
+)
+
+constraint_value(
+    name = "musl",
+    constraint_setting = ":libc",
+)

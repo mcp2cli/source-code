@@ -1,0 +1,32 @@
+{
+  "$comment": "Release engine input (tsok engineering practice \u00a78). One project; tags v{version} continue the existing v0.2.x line. afterVersion: the crate_universe digest covers Cargo.toml, so the cut repins in the release commit.",
+  "tagFormat": "v{version}",
+  "bumps": {
+    "refactor": "patch"
+  },
+  "projects": [
+    {
+      "id": "mcp2cli",
+      "path": ".",
+      "versionFiles": [
+        {
+          "file": "BUILD.bazel",
+          "pattern": "^VERSION = \"([^\"]+)\"$"
+        },
+        {
+          "file": "docs/files/llms-full.txt",
+          "pattern": "^- Version: (.+)$"
+        }
+      ]
+    }
+  ],
+  "afterVersion": [
+    {
+      "run": "CARGO_BAZEL_REPIN=1 bazel mod deps --lockfile_mode=update",
+      "files": [
+        "Cargo.bazel.lock.json",
+        "MODULE.bazel.lock"
+      ]
+    }
+  ]
+}

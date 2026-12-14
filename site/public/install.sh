@@ -44,7 +44,7 @@ need_cmd() {
 
 # -------- target detection --------
 # Maps `uname -s` + `uname -m` to the target triples produced by
-# release-binaries.yml. Anything unsupported errors out loudly rather
+# release.yml (Bazel `//:dist_<triple>`). Anything unsupported errors out loudly rather
 # than silently picking something wrong.
 detect_target() {
     if [ -n "${MCP2CLI_TARGET:-}" ]; then

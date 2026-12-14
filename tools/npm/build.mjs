@@ -4,7 +4,7 @@
 //   node tools/npm/build.mjs --version 0.2.0 --archives ./artifacts --out ./npm-dist
 //
 // `--archives` is a directory of `mcp2cli-<version>-<target>.tar.xz` files as
-// uploaded by the release-binaries workflow. For a local smoke test, pass an
+// built by the release workflow (`//:dist_<triple>`). For a local smoke test, pass an
 // already-built binary instead:
 //
 //   node tools/npm/build.mjs --version 0.0.0-dev --out /tmp/npm-dist \

@@ -4,6 +4,20 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
+/// The interpreter for the fake Python MCP servers. Bazel passes a hermetic
+/// one in MCP2CLI_TEST_PYTHON (a missing file is a failure, never a skip);
+/// plain cargo uses python3 from PATH.
+pub fn python_command() -> String {
+    match std::env::var("MCP2CLI_TEST_PYTHON") {
+        Ok(p) => Path::new(&p)
+            .canonicalize()
+            .expect("MCP2CLI_TEST_PYTHON should name an existing interpreter")
+            .display()
+            .to_string(),
+        Err(_) => "python3".to_string(),
+    }
+}
+
 /// Isolated test fixture with dedicated config and data directories.
 pub struct TestFixture {
     pub dir: TempDir,
@@ -63,7 +77,11 @@ events:
         fixture_script: &str,
         protocol_version: Option<&str>,
     ) -> PathBuf {
+        // Absolute at run time: under Bazel CARGO_MANIFEST_DIR is "." (the
+        // runfiles root), and the spawned server runs in another directory.
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("manifest dir should exist")
             .join("tests/fixtures")
             .join(fixture_script);
         let config_dir = self.config_dir().join("configs");
@@ -72,6 +90,7 @@ events:
         let pin = protocol_version
             .map(|version| format!("  protocol_version: '{}'\n", version))
             .unwrap_or_default();
+        let python = python_command();
         let yaml = format!(
             r#"schema_version: 1
 app:
@@ -80,7 +99,7 @@ server:
   display_name: Fake Python Server ({name})
   transport: stdio
 {pin}  stdio:
-    command: python3
+    command: '{python}'
     args:
       - '{script}'
 events:
@@ -88,6 +107,7 @@ events:
 "#,
             name = name,
             pin = pin,
+            python = python,
             script = script.display(),
         );
         std::fs::write(&path, yaml).expect("config should be written");

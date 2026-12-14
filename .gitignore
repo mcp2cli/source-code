@@ -14,3 +14,7 @@
 
 # Claude Code agent worktrees / local state
 .claude/
+
+# Bazel
+/bazel-*
+.bazelrc.user

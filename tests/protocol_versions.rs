@@ -10,12 +10,12 @@
 mod support;
 
 use predicates::prelude::*;
-use support::{TestFixture, mcp2cli_with_config};
+use support::{TestFixture, mcp2cli_with_config, python_command};
 
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn python3_available() -> bool {
-    std::process::Command::new("python3")
+    std::process::Command::new(python_command())
         .arg("--version")
         .output()
         .map(|output| output.status.success())
@@ -25,6 +25,11 @@ fn python3_available() -> bool {
 macro_rules! require_python {
     () => {
         if !python3_available() {
+            // Under Bazel the interpreter is declared, so a skip would hide a fault.
+            assert!(
+                std::env::var_os("MCP2CLI_TEST_PYTHON").is_none(),
+                "the hermetic Python from Bazel does not run"
+            );
             eprintln!("skipping: python3 not available");
             return;
         }

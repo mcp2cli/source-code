@@ -10,6 +10,19 @@ documentation = "https://mcp2cli.dev/docs"
 readme = "README.md"
 keywords = ["mcp", "cli", "llm", "ai", "agent"]
 categories = ["command-line-utilities", "development-tools"]
+# Bazel build files are not part of the crate (cargo builds it alone).
+exclude = [
+    "/.bazelignore",
+    "/.bazelrc",
+    "/.bazelversion",
+    "/BUILD.bazel",
+    "/Cargo.bazel.lock.json",
+    "/MODULE.bazel",
+    "/MODULE.bazel.lock",
+    "/platforms",
+    "/toolchains",
+    "/tools/release",
+]
 
 [lints.clippy]
 # Allow a handful of stylistic lints the codebase trips today; each
