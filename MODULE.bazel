@@ -29,11 +29,12 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     lockfile = "//:Cargo.bazel.lock.json",
     manifests = ["//:Cargo.toml"],
+    # musl triples need platform definitions that rules_rust does not ship
+    # (mcpg patches rules_rust for them); they are added with the release
+    # targets.
     supported_platform_triples = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
-        "x86_64-unknown-linux-musl",
-        "aarch64-unknown-linux-musl",
         "aarch64-apple-darwin",
         "x86_64-apple-darwin",
     ],
