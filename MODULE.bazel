@@ -7,10 +7,15 @@ module(
     version = "0.0.0",
 )
 
+# apple_support first: its macOS C toolchains (Xcode clang, both darwin
+# CPUs) must be registered before the auto-detected host toolchain, so the
+# x86_64-apple-darwin build on an arm64 Mac gets an x86_64 C compiler.
+bazel_dep(name = "apple_support", version = "2.13.0")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_pkg", version = "1.4.0")
 bazel_dep(name = "rules_rust", version = "0.75.0")
+bazel_dep(name = "toolchains_musl", version = "0.2.0")
 
 # Hermetic Python for the integration tests only: their fake MCP servers
 # (tests/fixtures/*.py) run on this interpreter, not on the runner's.
@@ -28,11 +33,34 @@ rust.toolchain(
     edition = "2024",
     # Exact version, never "stable": every runner and laptop builds with the
     # same compiler. rust-toolchain.toml carries the same pin for cargo.
+    extra_target_triples = [
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "x86_64-apple-darwin",
+    ],
     versions = ["1.100.1"],
 )
-use_repo(rust, "rust_toolchains")
+use_repo(
+    rust,
+    "rust_linux_x86_64__aarch64-unknown-linux-musl__stable_tools",
+    "rust_linux_x86_64__x86_64-unknown-linux-musl__stable_tools",
+    "rust_toolchains",
+)
+
+# BEFORE @rust_toolchains//:all: see //toolchains/rust.
+register_toolchains("//toolchains/rust:all")
 
 register_toolchains("@rust_toolchains//:all")
+
+# Hermetic musl gcc (static binaries), only for //platforms/libc:musl
+# targets; gnu builds keep the host C toolchain.
+toolchains_musl = use_extension("@toolchains_musl//:toolchains_musl.bzl", "toolchains_musl")
+toolchains_musl.config(
+    extra_target_compatible_with = ["//platforms/libc:musl"],
+)
+use_repo(toolchains_musl, "musl_toolchains_hub")
+
+register_toolchains("@musl_toolchains_hub//:all")
 
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 crate.from_cargo(
@@ -40,9 +68,11 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     lockfile = "//:Cargo.bazel.lock.json",
     manifests = ["//:Cargo.toml"],
-    # musl triples need platform definitions that rules_rust does not ship
-    # (mcpg patches rules_rust for them); they are added with the release
-    # targets.
+    # No musl triples here: rules_rust declares no config_setting for them.
+    # A musl platform matches the gnu entry of its CPU (same os + cpu
+    # constraints), which is correct for this lock file: no dependency is
+    # selected on target_env = "musl". Re-check after a dependency change:
+    #   grep target_env Cargo.bazel.lock.json
     supported_platform_triples = [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",

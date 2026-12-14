@@ -35,6 +35,14 @@ build:release --compilation_mode=opt
 build:release --@rules_rust//:extra_rustc_flags=-Ccodegen-units=1,-Cstrip=symbols
 build:release --@rules_rust//rust/settings:lto=thin
 
+# ── Release platforms (one per //platforms target and release archive) ──
+build:x86_64-unknown-linux-gnu --platforms=//platforms:x86_64-unknown-linux-gnu
+build:aarch64-unknown-linux-gnu --platforms=//platforms:aarch64-unknown-linux-gnu
+build:x86_64-unknown-linux-musl --platforms=//platforms:x86_64-unknown-linux-musl
+build:aarch64-unknown-linux-musl --platforms=//platforms:aarch64-unknown-linux-musl
+build:aarch64-apple-darwin --platforms=//platforms:aarch64-apple-darwin
+build:x86_64-apple-darwin --platforms=//platforms:x86_64-apple-darwin
+
 # ── Lint and format ──────────────────────────────────────────────────────
 # The allow list mirrors [lints.clippy] in Cargo.toml (rules_rust does not
 # read the Cargo lints table).
