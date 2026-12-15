@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
 
 use tempfile::TempDir;
 
@@ -16,6 +18,40 @@ pub fn python_command() -> String {
             .to_string(),
         Err(_) => "python3".to_string(),
     }
+}
+
+/// The reference MCP server for the stdio tests. Pinned, so a new upstream
+/// release cannot change the tests.
+const EVERYTHING_SERVER: &str = "@modelcontextprotocol/server-everything@2.4.1";
+
+/// Entry point of the reference server, installed once per test process in
+/// a private prefix (#27). With `npx <package>` every test re-resolved
+/// "latest", and on a new upstream release npx reinstalled into the cache
+/// folder that the parallel tests were running from; the servers then died
+/// and the client saw "Broken pipe".
+pub fn everything_server() -> &'static Path {
+    static ENTRY: OnceLock<PathBuf> = OnceLock::new();
+    ENTRY.get_or_init(|| {
+        let prefix =
+            std::env::temp_dir().join(format!("mcp2cli-test-server.{}", std::process::id()));
+        let status = Command::new("npm")
+            .args([
+                "install",
+                "--no-audit",
+                "--no-fund",
+                "--loglevel=error",
+                "--prefix",
+            ])
+            .arg(&prefix)
+            .arg(EVERYTHING_SERVER)
+            .status()
+            .expect("npm should start (the stdio tests need node and npm on PATH)");
+        assert!(status.success(), "npm install {EVERYTHING_SERVER} failed");
+        let entry =
+            prefix.join("node_modules/@modelcontextprotocol/server-everything/dist/index.js");
+        assert!(entry.is_file(), "{} is missing", entry.display());
+        entry
+    })
 }
 
 /// Isolated test fixture with dedicated config and data directories.
@@ -53,15 +89,16 @@ server:
   display_name: Integration Test Server ({name})
   transport: stdio
   stdio:
-    command: npx
+    command: node
     args:
-      - '@modelcontextprotocol/server-everything'
+      - '{server}'
     cwd: /tmp
     env: {{}}
 events:
   enable_stdio_events: false
 "#,
             name = name,
+            server = everything_server().display(),
         );
         std::fs::write(&path, yaml).expect("config should be written");
         path
