@@ -1,3 +1,14 @@
+# Changelog
+
+## 0.2.8 (2026-12-15)
+
+### Fixes
+
+- **deps:** serde_json 1.0.157 (RUSTSEC-2026-0649/0650/0659); drop yanked crates (#33) (d6b088d)
+- a tool flag named like a runtime flag goes to the tool instead of panicking (#32) (5b44c0d)
+- refuse --header with --stdio and --env with --url (#24) (d0be30b)
+- **release:** pack the npm packages before the artifact upload; smoke test them (#30) (28bc4eb)
+
 ## 0.2.7 (2026-12-11)
 
 ### Features

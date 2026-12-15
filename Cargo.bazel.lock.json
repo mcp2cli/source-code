@@ -1,5 +1,5 @@
 {
-  "checksum": "64c2208e746011927020eafdc7e55eaa9883ccbf953f8a65284b6dbb9c7a85e2",
+  "checksum": "9db0d1d2e0b0df3842e146d17275ea1cf80d9a119c601c2ade8b043ea33ec895",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -4224,7 +4224,7 @@
       ],
       "version": "0.2.0"
     },
-    "mcp2cli 0.2.7": {
+    "mcp2cli 0.2.8": {
       "common_attrs": {
         "deps": [
           {
@@ -4386,7 +4386,7 @@
           }
         }
       ],
-      "version": "0.2.7"
+      "version": "0.2.8"
     },
     "memchr 2.8.3": {
       "common_attrs": {
@@ -10005,6 +10005,6 @@
     "tempfile 3.27.0"
   ],
   "workspace_members": {
-    "mcp2cli 0.2.7": ""
+    "mcp2cli 0.2.8": ""
   }
 }

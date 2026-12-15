@@ -16,7 +16,7 @@ exports_files([
     "Cargo.lock",
 ])
 
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 
 rust_library(
     name = "mcp2cli_lib",
