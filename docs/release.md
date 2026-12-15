@@ -8,7 +8,8 @@ guide](files/install.md) instead.
 One manual workflow does the whole release: **Release**
 (`.github/workflows/release.yml`), built on the shared `tsok-org/.github`
 v6 actions and Bazel. Inputs: `channel` (`stable`, `rc`, `canary`) and
-`dry-run` (default **on**).
+`dry-run` (default **on**), `force` (release even when no commit since the
+last tag asks for a bump; the version then gets a patch bump).
 
 1. **plan**: the release engine reads conventional commits since the last
    `v*` tag and picks the next version (config: `tools/release/projects.json`).
