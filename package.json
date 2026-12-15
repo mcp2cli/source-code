@@ -1,6 +1,6 @@
 {
   "name": "mcp2cli-workspace",
-  "version": "0.2.7",
+  "version": "0.2.8-rc.1",
   "private": true,
   "description": "Workspace root for mcp2cli: the Rust CLI is in the repo root (built with Bazel), the Astro docs site is in site/.",
   "packageManager": "pnpm@9.12.3",
