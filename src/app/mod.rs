@@ -432,7 +432,12 @@ fn should_route_host_to_active(argv: &[OsString]) -> bool {
 /// Build an ephemeral AppConfig from ad-hoc transport flags.
 fn build_adhoc_config(transport: &AdHocTransport) -> Result<(AppConfig, String)> {
     Ok(match transport {
-        AdHocTransport::Url { url, headers } => {
+        AdHocTransport::Url { url, headers, env } => {
+            if !env.is_empty() {
+                return Err(anyhow::anyhow!(
+                    "--env sets environment variables for a --stdio server; an HTTP server (--url) takes --header instead"
+                ));
+            }
             let name = url::Url::parse(url)
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
@@ -459,7 +464,16 @@ fn build_adhoc_config(transport: &AdHocTransport) -> Result<(AppConfig, String)>
             };
             (config, name)
         }
-        AdHocTransport::Stdio { command, env } => {
+        AdHocTransport::Stdio {
+            command,
+            env,
+            headers,
+        } => {
+            if !headers.is_empty() {
+                return Err(anyhow::anyhow!(
+                    "--header applies to HTTP servers (--url); pass values to a --stdio server with --env KEY=VALUE"
+                ));
+            }
             // Split "python server.py --flag" into command + args
             let parts: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
             let (cmd, args) = match parts.split_first() {

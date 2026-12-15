@@ -137,10 +137,14 @@ pub enum AdHocTransport {
         /// Raw `--header` values (`Name: value` / `Name=value`), parsed when
         /// the ad-hoc config is built.
         headers: Vec<String>,
+        /// `--env` pairs, which only apply to `--stdio`; rejected later.
+        env: Vec<(String, String)>,
     },
     Stdio {
         command: String,
         env: Vec<(String, String)>,
+        /// `--header` values, which only apply to `--url`; rejected later.
+        headers: Vec<String>,
     },
 }
 
@@ -312,11 +316,16 @@ fn extract_adhoc_transport(argv: &[OsString]) -> Option<AdHocTransport> {
     }
 
     if let Some(url) = url {
-        Some(AdHocTransport::Url { url, headers })
+        Some(AdHocTransport::Url {
+            url,
+            headers,
+            env: env_pairs,
+        })
     } else {
         stdio_cmd.map(|command| AdHocTransport::Stdio {
             command,
             env: env_pairs,
+            headers,
         })
     }
 }
@@ -536,6 +545,7 @@ mod tests {
                     AdHocTransport::Url {
                         url: "https://mcp.example.com/mcp".to_owned(),
                         headers: Vec::new(),
+                        env: Vec::new(),
                     }
                 );
                 // --url and its value should be stripped from forwarded_argv
@@ -570,6 +580,7 @@ mod tests {
                     AdHocTransport::Stdio {
                         command: "npx @modelcontextprotocol/server".to_owned(),
                         env: vec![("API_KEY".to_owned(), "test".to_owned())],
+                        headers: Vec::new(),
                     }
                 );
                 assert!(forwarded_argv.iter().any(|v| v == "discover"));
