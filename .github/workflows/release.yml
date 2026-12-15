@@ -19,6 +19,10 @@ on:
         description: Plan, build and pack only; no tag, no release, no publish
         type: boolean
         default: true
+      force:
+        description: Release even when no commit since the last tag asks for a version bump
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -45,7 +49,7 @@ jobs:
         with:
           channel: ${{ inputs.channel }}
           # A dry run always has something to build (a patch release).
-          force: ${{ inputs.dry-run && 'mcp2cli' || '' }}
+          force: ${{ (inputs.dry-run || inputs.force) && 'mcp2cli' || '' }}
 
   # Writes the versions (and the repinned Bazel locks, projects.json
   # afterVersion) into one commit and pushes the tag. Dry run: the same
@@ -82,7 +86,7 @@ jobs:
         uses: tsok-org/.github/actions/release-cut@5910f6b3c01d4ca2c32fd3d5a6fd311366b1bb7b # v6 pilot
         with:
           channel: ${{ inputs.channel }}
-          force: ${{ inputs.dry-run && 'mcp2cli' || '' }}
+          force: ${{ (inputs.dry-run || inputs.force) && 'mcp2cli' || '' }}
           dry-run: ${{ inputs.dry-run }}
           app-slug: ${{ steps.app.outputs.app-slug }}
           token: ${{ steps.app.outputs.token }}
