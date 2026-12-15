@@ -1,7 +1,6 @@
 # CI for mcp2cli (type C public repo): Bazel on GitHub-hosted runners.
 # Standard: tsok engineering practice §7. The shared actions come from
-# tsok-org/.github v6, pinned by commit SHA (pilot: the v6 branch head of
-# tsok-org/.github#36; moves to the v6.0.0 tag when it is released).
+# tsok-org/.github v6, pinned by commit SHA with the tag as a comment.
 name: CI
 
 on:
@@ -26,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: tsok-org/.github/actions/setup-bazel@6e9c12e027b23ed01dd196941ea690a39d6d690b # v6 pilot
+      - uses: tsok-org/.github/actions/setup-bazel@eaa9a8195ca8a8fd9f511745f9e6726eefd14c4a # v6.0.0
         with:
           github-token: ${{ github.token }}
           cache-key: lint
@@ -45,7 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: tsok-org/.github/actions/setup-bazel@6e9c12e027b23ed01dd196941ea690a39d6d690b # v6 pilot
+      - uses: tsok-org/.github/actions/setup-bazel@eaa9a8195ca8a8fd9f511745f9e6726eefd14c4a # v6.0.0
         with:
           github-token: ${{ github.token }}
           cache-key: test
@@ -66,14 +65,30 @@ jobs:
       - run: rustup toolchain install   # the version in rust-toolchain.toml
       - run: cargo test --locked
 
+  deps:
+    # Advisories (RustSec), yanked crates, licenses and sources: deny.toml.
+    # audit.yml runs the advisories part every day.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --locked check
+
   gate:
     # The ONE required check: "CI / gate". Do not rename this job.
     if: always()
-    needs: [lint, build-test, native]
+    needs: [lint, build-test, native, deps]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
-      - uses: tsok-org/.github/actions/gate@6e9c12e027b23ed01dd196941ea690a39d6d690b # v6 pilot
+      - uses: tsok-org/.github/actions/gate@eaa9a8195ca8a8fd9f511745f9e6726eefd14c4a # v6.0.0
         with:
           results: ${{ toJSON(needs) }}

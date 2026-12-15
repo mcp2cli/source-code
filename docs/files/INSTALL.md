@@ -80,6 +80,17 @@ conventions for setting up named configs and aliases.
 
 ---
 
+## Install with Homebrew (macOS, Linux)
+
+```bash
+brew install mcp2cli/tap/mcp2cli
+```
+
+The [tap](https://github.com/mcp2cli/homebrew-tap) installs the signed release
+binaries: native on macOS (arm64, x86_64), static musl on Linux (x86_64,
+arm64). Each stable release updates the formula. Update with
+`brew upgrade mcp2cli`, remove with `brew uninstall mcp2cli`.
+
 ## Install with npm (no Rust toolchain)
 
 ```bash

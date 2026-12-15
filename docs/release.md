@@ -26,6 +26,15 @@ last tag asks for a bump; the version then gets a patch bump).
 6. **publish-npm** and **publish-crates** (environment `release`): trusted
    publishing over GitHub OIDC. No token is stored. Both skip a version that
    already exists, so a failed run can be re-run.
+7. **homebrew** (stable only): writes `Formula/mcp2cli.rb` in
+   [mcp2cli/homebrew-tap](https://github.com/mcp2cli/homebrew-tap). The
+   `packages` job renders it from `tools/homebrew/mcp2cli.rb.in` with the
+   archive checksums (also in a dry run, as the `homebrew` artifact). The
+   release App (`tsok-bot`) needs access to the tap repository.
+
+Dependencies: the CI job `deps` runs `cargo deny --locked check` (advisories,
+yanked crates, licenses, sources; policy in `deny.toml`), and `audit.yml` runs
+the advisory check every day.
 
 The cut also adds the release notes to the top of `CHANGELOG.md` (in the
 release commit).
