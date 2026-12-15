@@ -88,6 +88,39 @@ fn modern_server_negotiates_2026_07_28_via_discover() {
 }
 
 #[test]
+fn tool_timeout_property_takes_the_tool_flag() {
+    // Regression (#25): `--timeout` on a tool with a `timeout` property
+    // panicked (exit 101) instead of sending the value to the tool.
+    require_python!();
+    let fixture = TestFixture::new();
+    fixture.write_fake_stdio_config("legacy", "fake_legacy_stdio.py", None);
+    // The named config, as a user runs it (the dynamic surface has no --config).
+    let named = || {
+        let mut cmd = assert_cmd::Command::cargo_bin("mcp2cli").expect("binary should be built");
+        cmd.env("MCP2CLI_CONFIG_DIR", fixture.config_dir())
+            .env("MCP2CLI_DATA_DIR", fixture.data_dir())
+            .env("MCP2CLI_TELEMETRY", "off")
+            .arg("legacy");
+        cmd
+    };
+
+    named()
+        .args(["wait", "--timeout", "60000"])
+        .timeout(TIMEOUT)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#"wait args: {"timeout": 60000}"#));
+
+    // The operation timeout still works before the command name.
+    named()
+        .args(["--timeout", "30", "wait", "--timeout=5"])
+        .timeout(TIMEOUT)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r#"wait args: {"timeout": 5}"#));
+}
+
+#[test]
 fn legacy_server_triggers_initialize_fallback() {
     require_python!();
     let fixture = TestFixture::new();
