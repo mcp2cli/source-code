@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: tsok-org/.github/actions/setup-bazel@5910f6b3c01d4ca2c32fd3d5a6fd311366b1bb7b # v6 pilot
+      - uses: tsok-org/.github/actions/setup-bazel@6e9c12e027b23ed01dd196941ea690a39d6d690b # v6 pilot
         with:
           github-token: ${{ github.token }}
           cache-key: lint
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: tsok-org/.github/actions/setup-bazel@5910f6b3c01d4ca2c32fd3d5a6fd311366b1bb7b # v6 pilot
+      - uses: tsok-org/.github/actions/setup-bazel@6e9c12e027b23ed01dd196941ea690a39d6d690b # v6 pilot
         with:
           github-token: ${{ github.token }}
           cache-key: test
@@ -74,6 +74,6 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - uses: tsok-org/.github/actions/gate@5910f6b3c01d4ca2c32fd3d5a6fd311366b1bb7b # v6 pilot
+      - uses: tsok-org/.github/actions/gate@6e9c12e027b23ed01dd196941ea690a39d6d690b # v6 pilot
         with:
           results: ${{ toJSON(needs) }}
