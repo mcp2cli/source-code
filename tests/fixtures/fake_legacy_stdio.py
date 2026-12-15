@@ -74,7 +74,16 @@ for line in sys.stdin:
                             "properties": {"message": {"type": "string"}},
                             "required": ["message"],
                         },
-                    }
+                    },
+                    {
+                        # A property named like mcp2cli's --timeout (#25).
+                        "name": "wait",
+                        "description": "Echo the arguments",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"timeout": {"type": "integer"}},
+                        },
+                    },
                 ]
             },
         )
@@ -104,6 +113,9 @@ for line in sys.stdin:
         ok(mid, {"contents": [{"uri": SKILL_URI, "mimeType": "text/markdown", "text": SKILL_MD}]})
     elif method == "prompts/list":
         ok(mid, {"prompts": []})
+    elif method == "tools/call" and params.get("name") == "wait":
+        arguments = params.get("arguments") or {}
+        ok(mid, {"content": [{"type": "text", "text": "wait args: " + json.dumps(arguments)}]})
     elif method == "tools/call":
         arguments = params.get("arguments") or {}
         ok(

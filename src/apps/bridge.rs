@@ -805,9 +805,9 @@ pub async fn execute(argv: &[OsString], context: AppContext) -> Result<Execution
                 input_json,
             }) => {
                 let mut context = context.clone();
-                if let Some(t) = timeout {
-                    context.timeout_override = Some(t);
-                }
+                // The parser's answer replaces the probe's guess: in
+                // `tool --timeout 60000` the flag belongs to the tool (#25).
+                context.timeout_override = timeout;
                 apply_ci_flags(&mut context, non_interactive, input_json.as_deref())?;
                 match super::dynamic::execute_dynamic(cmd, dyn_format, &context).await {
                     Ok(report) => return Ok(report),

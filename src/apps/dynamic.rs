@@ -88,42 +88,7 @@ pub fn build_dynamic_cli(
         .disable_help_subcommand(true)
         .arg_required_else_help(true)
         .subcommand_required(true)
-        .arg(
-            Arg::new("json")
-                .long("json")
-                .global(true)
-                .action(clap::ArgAction::SetTrue)
-                .help("Output in JSON format"),
-        )
-        .arg(
-            Arg::new("output")
-                .long("output")
-                .global(true)
-                .value_parser(["human", "json", "ndjson"])
-                .help("Output format"),
-        )
-        .arg(
-            Arg::new("non-interactive")
-                .long("non-interactive")
-                .global(true)
-                .action(clap::ArgAction::SetTrue)
-                .help("Fail instead of prompting (CI mode)"),
-        )
-        .arg(
-            Arg::new("input-json")
-                .long("input-json")
-                .global(true)
-                .value_name("JSON")
-                .help("Provide elicitation answers as a JSON object (CI mode)"),
-        )
-        .arg(
-            Arg::new("timeout")
-                .long("timeout")
-                .global(true)
-                .value_parser(clap::value_parser!(u64))
-                .value_name("SECONDS")
-                .help("Operation timeout in seconds (0 = no timeout)"),
-        );
+        .args(runtime_flags());
 
     if let Some(after_help) = branding.and_then(|branding| branding.after_help.clone()) {
         app = app.after_help(after_help);
@@ -424,7 +389,7 @@ pub fn build_dynamic_cli(
         }
     }
 
-    app
+    with_runtime_flags(app)
 }
 
 /// Build a clap subcommand for a single leaf manifest command.
@@ -502,7 +467,7 @@ fn build_leaf_command(name: &str, cmd: &ManifestCommand, background_jobs: bool) 
 
 /// Build a single clap Arg from a FlagSpec.
 fn build_flag_arg(name: &str, spec: &FlagSpec) -> Arg {
-    let mut arg = Arg::new(name.to_owned()).long(name.to_owned());
+    let mut arg = Arg::new(flag_id(name)).long(name.to_owned());
 
     if spec.flag_type == FlagType::Boolean {
         arg = arg.action(clap::ArgAction::SetTrue);
@@ -530,6 +495,86 @@ fn build_flag_arg(name: &str, spec: &FlagSpec) -> Arg {
     }
 
     arg
+}
+
+/// The runtime flags (`--json`, `--output`, `--timeout`, ...). They are not
+/// clap-global: a global flag shares one value slot with a subcommand flag of
+/// the same id, and their different value types then panic on access (#25).
+/// `with_runtime_flags` copies them into each subcommand instead.
+fn runtime_flags() -> [Arg; 5] {
+    [
+        Arg::new("json")
+            .long("json")
+            .action(clap::ArgAction::SetTrue)
+            .help("Output in JSON format"),
+        Arg::new("output")
+            .long("output")
+            .value_parser(["human", "json", "ndjson"])
+            .help("Output format"),
+        Arg::new("non-interactive")
+            .long("non-interactive")
+            .action(clap::ArgAction::SetTrue)
+            .help("Fail instead of prompting (CI mode)"),
+        Arg::new("input-json")
+            .long("input-json")
+            .value_name("JSON")
+            .help("Provide elicitation answers as a JSON object (CI mode)"),
+        Arg::new("timeout")
+            .long("timeout")
+            .value_parser(clap::value_parser!(u64))
+            .value_name("SECONDS")
+            .help("Operation timeout in seconds (0 = no timeout)"),
+    ]
+}
+
+/// Adds the runtime flags to `cmd` and all its subcommands, except where a
+/// tool already owns the long name: a tool with a `timeout` property gets
+/// its own `--timeout`, and the operation timeout then goes before the
+/// command name (`work --timeout 30 tool --timeout 60000`).
+fn with_runtime_flags(mut cmd: clap::Command) -> clap::Command {
+    for flag in runtime_flags() {
+        let long = flag.get_long();
+        if cmd
+            .get_arguments()
+            .all(|arg| arg.get_id() != flag.get_id() && arg.get_long() != long)
+        {
+            cmd = cmd.arg(flag);
+        }
+    }
+    cmd.mut_subcommands(with_runtime_flags)
+}
+
+/// Value of a runtime flag: the occurrence nearest the leaf command wins.
+fn runtime_value<T: Clone + Send + Sync + 'static>(
+    matches: &clap::ArgMatches,
+    id: &str,
+) -> Option<T> {
+    // A command without this flag (a tool that owns the name) gives Err.
+    let here = match matches.try_get_one::<T>(id) {
+        Ok(Some(value)) if matches.value_source(id) == Some(ValueSource::CommandLine) => {
+            Some(value.clone())
+        }
+        _ => None,
+    };
+    let below = matches
+        .subcommand()
+        .and_then(|(_, sub)| runtime_value::<T>(sub, id));
+    below.or(here)
+}
+
+/// Ids of the global runtime flags (`--timeout`, `--output`, ...).
+const GLOBAL_FLAG_IDS: &[&str] = &["json", "output", "non-interactive", "input-json", "timeout"];
+
+/// clap id of a schema flag. A global flag with the same id would share one
+/// value slot with it (clap merges global values up to the parent), and the
+/// different value types then panic on access (#25). Such a flag gets its own
+/// id; its long name stays the schema name, so the tool still owns `--timeout`.
+fn flag_id(name: &str) -> String {
+    if GLOBAL_FLAG_IDS.contains(&name) {
+        format!("tool-flag:{name}")
+    } else {
+        name.to_owned()
+    }
 }
 
 /// Help text for a schema field. Required fields are marked explicitly because
@@ -668,18 +713,18 @@ pub fn parse_dynamic(
         }
     })?;
 
-    let output_format = if matches.get_flag("json") {
+    let output_format = if runtime_value::<bool>(&matches, "json") == Some(true) {
         OutputFormat::Json
     } else {
-        match matches.get_one::<String>("output").map(String::as_str) {
+        match runtime_value::<String>(&matches, "output").as_deref() {
             Some("json") => OutputFormat::Json,
             Some("ndjson") => OutputFormat::Ndjson,
             _ => OutputFormat::Human,
         }
     };
-    let timeout = matches.get_one::<u64>("timeout").copied();
-    let non_interactive = matches.get_flag("non-interactive");
-    let input_json = matches.get_one::<String>("input-json").cloned();
+    let timeout = runtime_value::<u64>(&matches, "timeout");
+    let non_interactive = runtime_value::<bool>(&matches, "non-interactive") == Some(true);
+    let input_json = runtime_value::<String>(&matches, "input-json");
 
     let (sub_name, sub_matches) = matches
         .subcommand()
@@ -1013,21 +1058,22 @@ fn extract_arguments_from_matches(
         // kebab-cased CLI flag (`max-tokens`), so servers receive the keys they
         // declared in their input schema.
         let original_name = spec.original_name.clone();
+        let id = flag_id(flag_name);
         // A schema default only fills a gap; it must not overwrite a value
         // supplied through --args-file or --args-json.
-        if matches.value_source(flag_name) == Some(ValueSource::DefaultValue)
+        if matches.value_source(&id) == Some(ValueSource::DefaultValue)
             && object.contains_key(&original_name)
         {
             continue;
         }
         match spec.flag_type {
             FlagType::Boolean => {
-                if matches.get_flag(flag_name) {
+                if matches.get_flag(&id) {
                     object.insert(original_name, Value::Bool(true));
                 }
             }
             FlagType::Integer => {
-                if let Some(val) = matches.get_one::<String>(flag_name) {
+                if let Some(val) = matches.get_one::<String>(&id) {
                     let parsed: i64 = val
                         .parse()
                         .map_err(|_| anyhow!("--{} requires an integer value", flag_name))?;
@@ -1035,7 +1081,7 @@ fn extract_arguments_from_matches(
                 }
             }
             FlagType::Number => {
-                if let Some(val) = matches.get_one::<String>(flag_name) {
+                if let Some(val) = matches.get_one::<String>(&id) {
                     let parsed: f64 = val
                         .parse()
                         .map_err(|_| anyhow!("--{} requires a numeric value", flag_name))?;
@@ -1043,7 +1089,7 @@ fn extract_arguments_from_matches(
                 }
             }
             FlagType::Array => {
-                if let Some(val) = matches.get_one::<String>(flag_name) {
+                if let Some(val) = matches.get_one::<String>(&id) {
                     let items: Vec<Value> = val
                         .split(',')
                         .map(|s| Value::String(s.trim().to_owned()))
@@ -1052,14 +1098,14 @@ fn extract_arguments_from_matches(
                 }
             }
             FlagType::Json => {
-                if let Some(val) = matches.get_one::<String>(flag_name) {
+                if let Some(val) = matches.get_one::<String>(&id) {
                     let parsed: Value = serde_json::from_str(val)
                         .map_err(|e| anyhow!("--{} requires valid JSON: {}", flag_name, e))?;
                     object.insert(original_name, parsed);
                 }
             }
             FlagType::String => {
-                if let Some(val) = matches.get_one::<String>(flag_name) {
+                if let Some(val) = matches.get_one::<String>(&id) {
                     object.insert(original_name, Value::String(val.clone()));
                 }
             }
@@ -2298,6 +2344,111 @@ mod tests {
         )
         .expect("jobs list should parse");
         assert!(matches!(result.command, DynamicCommand::JobsList));
+    }
+
+    /// A tool whose input schema declares properties named like the global
+    /// runtime flags (IntelliJ's MCP server has `timeout` on 13 tools).
+    fn shadowing_manifest() -> CommandManifest {
+        use crate::apps::manifest::*;
+        use indexmap::IndexMap;
+
+        let flag = |name: &str, flag_type: FlagType| {
+            (
+                name.to_owned(),
+                FlagSpec {
+                    original_name: name.to_owned(),
+                    flag_type,
+                    required: false,
+                    default: None,
+                    help: None,
+                    enum_values: None,
+                },
+            )
+        };
+        let mut commands = IndexMap::new();
+        commands.insert(
+            "probe".to_owned(),
+            ManifestEntry::Command(ManifestCommand {
+                kind: CommandKind::Tool,
+                origin_name: "probe".to_owned(),
+                summary: "Probe".to_owned(),
+                flags: IndexMap::from([
+                    flag("timeout", FlagType::Integer),
+                    flag("output", FlagType::String),
+                    flag("json", FlagType::Boolean),
+                ]),
+                positional: None,
+                supports_background: false,
+            }),
+        );
+        CommandManifest {
+            commands,
+            server_name: None,
+        }
+    }
+
+    #[test]
+    fn tool_flags_named_like_global_flags_go_to_the_tool() {
+        // Regression (#25): `--timeout` on a tool with a `timeout` property
+        // panicked in clap ("Mismatch between definition and access").
+        let manifest = shadowing_manifest();
+        let result = parse_dynamic(
+            &argv(&[
+                "work",
+                "probe",
+                "--timeout",
+                "60000",
+                "--output",
+                "x",
+                "--json",
+            ]),
+            "work",
+            &manifest,
+            "Test Server",
+            None,
+        )
+        .expect("should parse");
+        let DynamicCommand::Manifest { arguments, .. } = &result.command else {
+            panic!("parsed as {:?}", result.command);
+        };
+        assert_eq!(
+            arguments,
+            &json!({"timeout": 60000, "output": "x", "json": true})
+        );
+        assert_eq!(result.timeout, None);
+        assert_eq!(result.output_format, OutputFormat::Human);
+    }
+
+    #[test]
+    fn global_flags_before_the_command_still_work_when_a_tool_shadows_them() {
+        let manifest = shadowing_manifest();
+        let result = parse_dynamic(
+            &argv(&["work", "--timeout", "30", "probe", "--timeout", "60000"]),
+            "work",
+            &manifest,
+            "Test Server",
+            None,
+        )
+        .expect("should parse");
+        let DynamicCommand::Manifest { arguments, .. } = &result.command else {
+            panic!("parsed as {:?}", result.command);
+        };
+        assert_eq!(arguments, &json!({"timeout": 60000}));
+        assert_eq!(result.timeout, Some(30));
+    }
+
+    #[test]
+    fn global_timeout_after_a_tool_without_that_property_is_the_operation_timeout() {
+        let manifest = test_manifest();
+        let result = parse_dynamic(
+            &argv(&["work", "echo", "--message", "hi", "--timeout", "5"]),
+            "work",
+            &manifest,
+            "Test Server",
+            None,
+        )
+        .expect("should parse");
+        assert_eq!(result.timeout, Some(5));
     }
 
     fn argv(args: &[&str]) -> Vec<OsString> {
