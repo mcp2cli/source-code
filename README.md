@@ -37,6 +37,7 @@ mcp2cli bridges that gap:
 ### Install
 
 ```bash
+brew install mcp2cli/tap/mcp2cli        # Homebrew, macOS + Linux
 npm install -g @mcp2cli-dev/cli         # prebuilt binary, Linux + macOS
 cargo install mcp2cli --locked          # from crates.io
 curl -fsSL https://mcp2cli.dev/install.sh | sh

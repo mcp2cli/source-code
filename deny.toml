@@ -1,0 +1,38 @@
+# cargo-deny policy (https://embarkstudios.github.io/cargo-deny/).
+# CI runs `cargo deny --locked check` in the `deps` job and every day in audit.yml.
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec database. Vulnerabilities, unsound and unmaintained crates fail the check.
+# Add an ignore only with an issue link and a reason.
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+# Permissive licenses, plus MPL-2.0 (file-level copyleft: option-ext, through directories).
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

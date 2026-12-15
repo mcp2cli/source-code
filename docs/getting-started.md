@@ -54,7 +54,15 @@ The npm package ships the prebuilt binary for Linux (x64, arm64; static musl)
 and macOS (x64, arm64). No Rust toolchain, no postinstall script, no download
 at install time; every package is published from CI with npm provenance.
 
-### 4. With `cargo`
+### 4. With Homebrew
+
+```bash
+brew install mcp2cli/tap/mcp2cli
+```
+
+The same signed release binaries, on macOS and Linux.
+
+### 5. With `cargo`
 
 If you already have a Rust toolchain, install the released crate:
 
