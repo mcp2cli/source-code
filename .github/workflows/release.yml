@@ -196,7 +196,32 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' BUILD.bazel)"
-          node tools/npm/build.mjs --version "$version" --archives dist --out "$RUNNER_TEMP/npm"
+          node tools/npm/build.mjs --version "$version" --archives dist --out "$RUNNER_TEMP/npm-src"
+          # Pack here: a workflow artifact drops file modes, a tarball keeps
+          # them (0.2.8-rc.1 shipped a 0644 binary that way).
+          mkdir -p "$RUNNER_TEMP/npm"
+          for d in "$RUNNER_TEMP"/npm-src/*/; do
+            (cd "$d" && npm pack --pack-destination "$RUNNER_TEMP/npm" >/dev/null)
+          done
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Smoke test the npm packages
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/npm"
+          for t in *.tgz; do
+            case "$t" in mcp2cli-dev-cli-*) continue ;; esac
+            tar -tvzf "$t" package/bin/mcp2cli | grep -q '^-rwx' \
+              || { echo "::error::$t: bin/mcp2cli is not executable"; exit 1; }
+          done
+          # The launcher must find and run the platform binary of this runner.
+          app="$(mktemp -d)"
+          for p in cli linux-x64; do
+            mkdir -p "$app/node_modules/@mcp2cli-dev/$p"
+            tar -xzf "mcp2cli-dev-$p-$VERSION.tgz" --strip-components 1 -C "$app/node_modules/@mcp2cli-dev/$p"
+          done
+          got="$(node "$app/node_modules/@mcp2cli-dev/cli/bin/mcp2cli.js" --version)"
+          echo "$got"
+          grep -qF "$VERSION" <<<"$got" || { echo "::error::launcher reports '$got', expected $VERSION"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm
