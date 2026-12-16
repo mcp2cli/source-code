@@ -1,5 +1,5 @@
 {
-  "checksum": "64c2208e746011927020eafdc7e55eaa9883ccbf953f8a65284b6dbb9c7a85e2",
+  "checksum": "e6cf9f77cf73645dac71906a389596dc52a8fe93a94a45f5dd313615c1acd9a4",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2480,7 +2480,7 @@
       ],
       "version": "0.4.3"
     },
-    "granit-parser 2.2.0": {
+    "granit-parser 3.1.0": {
       "common_attrs": {
         "crate_features": [
           "comments",
@@ -2510,8 +2510,8 @@
       "package_url": "https://github.com/bourumir-wyngs/granit-parser",
       "repository": {
         "Http": {
-          "sha256": "9bd04d0d9c7079b416b458d2317aea4aa964c81938cb7c20f559758c4f422dc8",
-          "url": "https://static.crates.io/crates/granit-parser/2.2.0/download"
+          "sha256": "bfca8de6ceb4723d6793dd7af8e5afbcff4232e619b4314bb060ed80e36e477c",
+          "url": "https://static.crates.io/crates/granit-parser/3.1.0/download"
         }
       },
       "targets": [
@@ -2522,7 +2522,7 @@
           }
         }
       ],
-      "version": "2.2.0"
+      "version": "3.1.0"
     },
     "hashbrown 0.17.2": {
       "common_attrs": {
@@ -4300,7 +4300,7 @@
             "target": "serde"
           },
           {
-            "id": "serde-saphyr 2.2.0",
+            "id": "serde-saphyr 3.0.0",
             "target": "serde_saphyr"
           },
           {
@@ -6275,7 +6275,7 @@
       ],
       "version": "1.0.230"
     },
-    "serde-saphyr 2.2.0": {
+    "serde-saphyr 3.0.0": {
       "common_attrs": {
         "crate_features": [
           "comments",
@@ -6302,7 +6302,7 @@
             "target": "figment"
           },
           {
-            "id": "granit-parser 2.2.0",
+            "id": "granit-parser 3.1.0",
             "target": "granit_parser"
           },
           {
@@ -6339,8 +6339,8 @@
       "package_url": "https://github.com/bourumir-wyngs/serde-saphyr",
       "repository": {
         "Http": {
-          "sha256": "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9",
-          "url": "https://static.crates.io/crates/serde-saphyr/2.2.0/download"
+          "sha256": "cc57e92db721674b093ae5f4381b58270e51703cb03c967c9b9cbb3a3195fe58",
+          "url": "https://static.crates.io/crates/serde-saphyr/3.0.0/download"
         }
       },
       "targets": [
@@ -6351,7 +6351,7 @@
           }
         }
       ],
-      "version": "2.2.0"
+      "version": "3.0.0"
     },
     "serde_core 1.0.230": {
       "build_script_attrs": {},
@@ -9986,7 +9986,7 @@
     "rustls 0.23.46",
     "rustls-pki-types 1.16.0",
     "serde 1.0.230",
-    "serde-saphyr 2.2.0",
+    "serde-saphyr 3.0.0",
     "serde_json 1.0.157",
     "sha2 0.11.3",
     "thiserror 2.0.21",
