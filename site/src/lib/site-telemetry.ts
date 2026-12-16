@@ -45,10 +45,14 @@ function getSessionId(): string {
   try {
     let sid = sessionStorage.getItem('mcp2cli_session');
     if (!sid) {
+      // Anonymous per-tab id. randomUUID needs a secure context; the
+      // fallback uses the same CSPRNG.
       sid =
-        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        'randomUUID' in crypto
           ? crypto.randomUUID()
-          : Math.random().toString(36).slice(2) + Date.now().toString(36);
+          : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+              b.toString(16).padStart(2, '0'),
+            ).join('');
       sessionStorage.setItem('mcp2cli_session', sid);
     }
     return sid;
