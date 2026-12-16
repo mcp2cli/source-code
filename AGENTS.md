@@ -30,6 +30,8 @@ Native loop (must stay green): `cargo test --locked`. Site: `pnpm install && pnp
 
 ## Rules for this repo
 
+- Dependabot (`.github/dependabot.yml`) opens the dependency PRs. The `lock` job in `pr.yml`
+  repins the Bazel lock files on them.
 - Third-party versions change only in `Cargo.toml` / `Cargo.lock` (or `pnpm-lock.yaml`). After a
   `Cargo.lock` change run `CARGO_BAZEL_REPIN=1 bazel mod deps` and commit `Cargo.bazel.lock.json`.
 - Never edit a version or create a tag. Releases run from `release.yml` (see `docs/release.md`).

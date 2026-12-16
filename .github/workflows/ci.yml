@@ -8,6 +8,9 @@ on:
   push:
     branches: [main]
   merge_group:
+  # pr.yml starts CI this way after it pushes a repin commit to a Dependabot
+  # PR, because a push with GITHUB_TOKEN starts no workflow.
+  workflow_dispatch:
 
 permissions: {}
 

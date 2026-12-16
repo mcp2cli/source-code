@@ -1,0 +1,59 @@
+# Dependency update PRs (tsok engineering practice 7.6). Dependabot is
+# built into GitHub: no third-party service and no token.
+#
+# - Minor and patch updates come as one grouped PR per ecosystem each week.
+#   Major updates come as one PR each. Security updates come at once.
+# - Titles are conventional commits ("build(deps): ..."), so pr.yml accepts them.
+# - A Cargo.lock change also needs Cargo.bazel.lock.json and MODULE.bazel.lock.
+#   The "lock" job in pr.yml repins them on each Dependabot PR.
+# - Not covered: tools/tools.lock.json (rules_multitool). Update it by hand.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      npm:
+        update-types: [minor, patch]
+
+  - package-ecosystem: bazel
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      bazel:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        update-types: [minor, patch]

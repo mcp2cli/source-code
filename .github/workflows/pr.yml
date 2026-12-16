@@ -23,6 +23,8 @@ jobs:
           title: ${{ github.event.pull_request.title }}
 
   dco:
+    # Dependabot commits carry no sign-off; the bot is not a contributor.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -43,3 +45,47 @@ jobs:
             git log -1 --format=%B "$c" | grep -q '^Signed-off-by: ' || { echo "::error::$c has no DCO sign-off"; bad=1; }
           done
           exit "$bad"
+
+  lock:
+    # A Dependabot PR changes Cargo.lock or MODULE.bazel but not the Bazel
+    # lock files, so CI (--lockfile_mode=error) would fail. Repin them, push
+    # the change, and start CI on the new head.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          persist-credentials: false
+      - uses: tsok-org/.github/actions/setup-bazel@eaa9a8195ca8a8fd9f511745f9e6726eefd14c4a # v6.0.0
+        with:
+          github-token: ${{ github.token }}
+          cache-key: lock
+      - name: Repin the Bazel lock files
+        env:
+          CARGO_BAZEL_REPIN: "1"
+        run: bazel mod deps --lockfile_mode=update
+      - name: Push the repin and start CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- Cargo.bazel.lock.json MODULE.bazel.lock; then
+            echo "Lock files are current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -s -m "build(deps): repin the Bazel lock files" -- Cargo.bazel.lock.json MODULE.bazel.lock
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push "https://github.com/${REPO}.git" "HEAD:refs/heads/${HEAD_REF}"
+          gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"
