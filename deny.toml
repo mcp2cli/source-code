@@ -1,5 +1,5 @@
 # cargo-deny policy (https://embarkstudios.github.io/cargo-deny/).
-# CI runs `cargo deny --locked check` in the `deps` job and every day in audit.yml.
+# CI runs `cargo deny --locked check` in the `deps` job and every day in nightly.yml.
 
 [graph]
 all-features = true

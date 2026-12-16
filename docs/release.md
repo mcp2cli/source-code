@@ -33,8 +33,9 @@ last tag asks for a bump; the version then gets a patch bump).
    release App (`tsok-bot`) needs access to the tap repository.
 
 Dependencies: the CI job `deps` runs `cargo deny --locked check` (advisories,
-yanked crates, licenses, sources; policy in `deny.toml`), and `audit.yml` runs
-the advisory check every day.
+yanked crates, licenses, sources; policy in `deny.toml`) and `osv-scanner` on
+every lockfile. `nightly.yml` runs both advisory checks every day. The tools are
+pinned in `tools/tools.lock.json` (`bazel run @multitool//tools/<name>:cwd`).
 
 The cut also adds the release notes to the top of `CHANGELOG.md` (in the
 release commit).

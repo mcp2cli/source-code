@@ -16,6 +16,13 @@ bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_pkg", version = "1.4.0")
 bazel_dep(name = "rules_rust", version = "0.75.0")
 bazel_dep(name = "toolchains_musl", version = "0.2.0")
+bazel_dep(name = "rules_multitool", version = "1.11.1")
+
+# Pinned CLI tools for CI and people (cargo-deny, osv-scanner, actionlint,
+# zizmor, gitleaks): bazel run @multitool//tools/<name> -- <args>.
+multitool = use_extension("@rules_multitool//multitool:extension.bzl", "multitool")
+multitool.hub(lockfile = "//tools:tools.lock.json")
+use_repo(multitool, "multitool")
 
 # Hermetic Python for the integration tests only: their fake MCP servers
 # (tests/fixtures/*.py) run on this interpreter, not on the runner's.

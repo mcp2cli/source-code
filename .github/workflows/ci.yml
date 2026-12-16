@@ -65,9 +65,8 @@ jobs:
       - run: rustup toolchain install   # the version in rust-toolchain.toml
       - run: cargo test --locked
 
-  deps:
-    # Advisories (RustSec), yanked crates, licenses and sources: deny.toml.
-    # audit.yml runs the advisories part every day.
+  policy:
+    # Workflow lint and security audit, and a secret scan of the history.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -76,15 +75,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+          fetch-depth: 0
+      - uses: tsok-org/.github/actions/setup-bazel@eaa9a8195ca8a8fd9f511745f9e6726eefd14c4a # v6.0.0
         with:
-          tool: cargo-deny@0.22.3
-      - run: cargo deny --locked check
+          github-token: ${{ github.token }}
+          cache-key: policy
+      - run: bazel run @multitool//tools/actionlint:cwd
+      - run: bazel run @multitool//tools/zizmor:cwd -- --offline --min-severity=low .github/workflows
+      - run: bazel run @multitool//tools/gitleaks:cwd -- git --redact --no-banner .
+
+  deps:
+    # Rust: advisories (RustSec), yanked crates, licenses, sources (deny.toml).
+    # All lockfiles: OSV advisories. nightly.yml runs the advisory part every day.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: tsok-org/.github/actions/setup-bazel@eaa9a8195ca8a8fd9f511745f9e6726eefd14c4a # v6.0.0
+        with:
+          github-token: ${{ github.token }}
+          cache-key: deps
+      - run: bazel run @multitool//tools/cargo-deny:cwd -- --locked check
+      - run: bazel run @multitool//tools/osv-scanner:cwd -- scan source --recursive .
 
   gate:
     # The ONE required check: "CI / gate". Do not rename this job.
     if: always()
-    needs: [lint, build-test, native, deps]
+    needs: [lint, build-test, native, policy, deps]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

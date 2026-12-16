@@ -1,0 +1,5 @@
+# Owners review every change.
+*                       @AndriiTsok
+/.github/               @AndriiTsok
+/MODULE.bazel           @AndriiTsok
+/tools/release/         @AndriiTsok
