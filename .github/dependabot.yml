@@ -5,7 +5,8 @@
 #   Major updates come as one PR each. Security updates come at once.
 # - Titles are conventional commits ("build(deps): ..."), so pr.yml accepts them.
 # - A Cargo.lock change also needs Cargo.bazel.lock.json and MODULE.bazel.lock.
-#   The "lock" job in pr.yml repins them on each Dependabot PR.
+#   The "lock" job in pr.yml repins them on each Dependabot PR and approves
+#   the runs on its commit.
 # - Not covered: tools/tools.lock.json (rules_multitool). Update it by hand.
 version: 2
 
