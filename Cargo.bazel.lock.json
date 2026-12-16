@@ -1,5 +1,5 @@
 {
-  "checksum": "64c2208e746011927020eafdc7e55eaa9883ccbf953f8a65284b6dbb9c7a85e2",
+  "checksum": "1f228cc70a9d30ae37a8722f06b1df78f687cece96a2877ec94d1670070f53f4",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -691,6 +691,138 @@
       ],
       "version": "1.5.1"
     },
+    "aws-lc-rs 1.20.0": {
+      "build_script_attrs": {
+        "link_deps": [
+          {
+            "id": "aws-lc-sys 0.48.0",
+            "target": "aws_lc_sys"
+          }
+        ],
+        "links": "aws_lc_rs_1_20_0_sys"
+      },
+      "common_attrs": {
+        "crate_features": [
+          "aws-lc-sys",
+          "prebuilt-nasm"
+        ],
+        "deps": [
+          {
+            "id": "aws-lc-sys 0.48.0",
+            "target": "aws_lc_sys"
+          },
+          {
+            "id": "zeroize 1.9.2",
+            "target": "zeroize"
+          }
+        ],
+        "edition": "2021",
+        "extra_deps": [
+          ":build_script_build"
+        ]
+      },
+      "library_target_name": "aws_lc_rs",
+      "license": "ISC AND (Apache-2.0 OR ISC)",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0",
+        "ISC"
+      ],
+      "name": "aws-lc-rs",
+      "package_url": "https://github.com/aws/aws-lc-rs",
+      "repository": {
+        "Http": {
+          "sha256": "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8",
+          "url": "https://static.crates.io/crates/aws-lc-rs/1.20.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "aws_lc_rs",
+            "crate_root": "src/lib.rs"
+          }
+        },
+        {
+          "BuildScript": {
+            "crate_name": "build_script_build",
+            "crate_root": "build.rs"
+          }
+        }
+      ],
+      "version": "1.20.0"
+    },
+    "aws-lc-sys 0.48.0": {
+      "build_script_attrs": {
+        "deps": {
+          "common": [
+            {
+              "id": "cc 1.12.0",
+              "target": "cc"
+            },
+            {
+              "id": "cmake 0.1.58",
+              "target": "cmake"
+            },
+            {
+              "id": "dunce 1.0.5",
+              "target": "dunce"
+            }
+          ],
+          "selects": {
+            "cfg(unix)": [
+              {
+                "id": "pkg-config 0.3.34",
+                "target": "pkg_config"
+              }
+            ]
+          }
+        },
+        "links": "aws_lc_0_48_0"
+      },
+      "common_attrs": {
+        "crate_features": [
+          "prebuilt-nasm"
+        ],
+        "edition": "2021",
+        "extra_deps": [
+          ":build_script_main"
+        ]
+      },
+      "library_target_name": "aws_lc_sys",
+      "license": "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0",
+        "BSD-3-Clause",
+        "ISC",
+        "MIT",
+        "MIT-0"
+      ],
+      "name": "aws-lc-sys",
+      "package_url": "https://github.com/aws/aws-lc-rs",
+      "repository": {
+        "Http": {
+          "sha256": "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563",
+          "url": "https://static.crates.io/crates/aws-lc-sys/0.48.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "aws_lc_sys",
+            "crate_root": "src/lib.rs"
+          }
+        },
+        {
+          "BuildScript": {
+            "crate_name": "build_script_main",
+            "crate_root": "builder/main.rs"
+          }
+        }
+      ],
+      "version": "0.48.0"
+    },
     "base64 0.23.1": {
       "common_attrs": {
         "crate_features": [
@@ -934,10 +1066,21 @@
     },
     "cc 1.12.0": {
       "common_attrs": {
+        "crate_features": [
+          "parallel"
+        ],
         "deps": [
           {
             "id": "find-msvc-tools 0.1.16",
             "target": "find_msvc_tools"
+          },
+          {
+            "id": "jobserver 0.1.36",
+            "target": "jobserver"
+          },
+          {
+            "id": "libc 0.2.191",
+            "target": "libc"
           },
           {
             "id": "shlex 2.0.1",
@@ -1186,6 +1329,41 @@
         }
       ],
       "version": "1.1.2"
+    },
+    "cmake 0.1.58": {
+      "common_attrs": {
+        "deps": [
+          {
+            "id": "cc 1.12.0",
+            "target": "cc"
+          }
+        ],
+        "edition": "2021"
+      },
+      "library_target_name": "cmake",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "cmake",
+      "package_url": "https://github.com/rust-lang/cmake-rs",
+      "repository": {
+        "Http": {
+          "sha256": "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678",
+          "url": "https://static.crates.io/crates/cmake/0.1.58/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "cmake",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.1.58"
     },
     "colorchoice 1.0.5": {
       "common_attrs": {
@@ -1754,6 +1932,36 @@
         }
       ],
       "version": "0.2.12"
+    },
+    "dunce 1.0.5": {
+      "common_attrs": {
+        "edition": "2021"
+      },
+      "library_target_name": "dunce",
+      "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0",
+        "CC0-1.0",
+        "MIT-0"
+      ],
+      "name": "dunce",
+      "package_url": "https://gitlab.com/kornelski/dunce",
+      "repository": {
+        "Http": {
+          "sha256": "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813",
+          "url": "https://static.crates.io/crates/dunce/1.0.5/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "dunce",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.5"
     },
     "encoding_rs 0.8.44": {
       "build_script_attrs": {
@@ -2582,7 +2790,7 @@
       ],
       "version": "0.5.0"
     },
-    "http 1.5.0": {
+    "http 1.6.0": {
       "common_attrs": {
         "crate_features": [
           "default",
@@ -2611,8 +2819,8 @@
       "package_url": "https://github.com/hyperium/http",
       "repository": {
         "Http": {
-          "sha256": "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0",
-          "url": "https://static.crates.io/crates/http/1.5.0/download"
+          "sha256": "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05",
+          "url": "https://static.crates.io/crates/http/1.6.0/download"
         }
       },
       "targets": [
@@ -2623,7 +2831,7 @@
           }
         }
       ],
-      "version": "1.5.0"
+      "version": "1.6.0"
     },
     "http-body 1.1.0": {
       "common_attrs": {
@@ -2633,7 +2841,7 @@
             "target": "bytes"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           }
         ],
@@ -2678,7 +2886,7 @@
             "target": "futures_core"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -2823,7 +3031,7 @@
       ],
       "version": "0.4.15"
     },
-    "hyper 1.13.0": {
+    "hyper 1.13.1": {
       "common_attrs": {
         "crate_features": [
           "client",
@@ -2845,7 +3053,7 @@
             "target": "futures_core"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -2873,7 +3081,7 @@
             "target": "smallvec"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "tokio 1.54.2",
             "target": "tokio"
           },
           {
@@ -2893,8 +3101,8 @@
       "package_url": "https://github.com/hyperium/hyper",
       "repository": {
         "Http": {
-          "sha256": "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3",
-          "url": "https://static.crates.io/crates/hyper/1.13.0/download"
+          "sha256": "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c",
+          "url": "https://static.crates.io/crates/hyper/1.13.1/download"
         }
       },
       "targets": [
@@ -2905,7 +3113,7 @@
           }
         }
       ],
-      "version": "1.13.0"
+      "version": "1.13.1"
     },
     "hyper-rustls 0.27.10": {
       "common_attrs": {
@@ -2918,23 +3126,23 @@
         ],
         "deps": [
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
-            "id": "hyper 1.13.0",
+            "id": "hyper 1.13.1",
             "target": "hyper"
           },
           {
-            "id": "hyper-util 0.1.21",
+            "id": "hyper-util 0.1.22",
             "target": "hyper_util"
           },
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "tokio 1.54.2",
             "target": "tokio"
           },
           {
@@ -2978,7 +3186,7 @@
       ],
       "version": "0.27.10"
     },
-    "hyper-util 0.1.21": {
+    "hyper-util 0.1.22": {
       "common_attrs": {
         "crate_features": [
           "client",
@@ -3001,7 +3209,7 @@
             "target": "futures_util"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -3013,7 +3221,7 @@
             "target": "httparse"
           },
           {
-            "id": "hyper 1.13.0",
+            "id": "hyper 1.13.1",
             "target": "hyper"
           },
           {
@@ -3029,7 +3237,11 @@
             "target": "socket2"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "sync_wrapper 1.0.3",
+            "target": "sync_wrapper"
+          },
+          {
+            "id": "tokio 1.54.2",
             "target": "tokio"
           },
           {
@@ -3053,8 +3265,8 @@
       "package_url": "https://github.com/hyperium/hyper-util",
       "repository": {
         "Http": {
-          "sha256": "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff",
-          "url": "https://static.crates.io/crates/hyper-util/0.1.21/download"
+          "sha256": "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a",
+          "url": "https://static.crates.io/crates/hyper-util/0.1.22/download"
         }
       },
       "targets": [
@@ -3065,7 +3277,7 @@
           }
         }
       ],
-      "version": "0.1.21"
+      "version": "0.1.22"
     },
     "icu_collections 2.4.0": {
       "common_attrs": {
@@ -3523,7 +3735,7 @@
       ],
       "version": "1.2.2"
     },
-    "indexmap 2.14.2": {
+    "indexmap 2.15.0": {
       "common_attrs": {
         "crate_features": [
           "default",
@@ -3557,8 +3769,8 @@
       "package_url": "https://github.com/indexmap-rs/indexmap",
       "repository": {
         "Http": {
-          "sha256": "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855",
-          "url": "https://static.crates.io/crates/indexmap/2.14.2/download"
+          "sha256": "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78",
+          "url": "https://static.crates.io/crates/indexmap/2.15.0/download"
         }
       },
       "targets": [
@@ -3569,7 +3781,7 @@
           }
         }
       ],
-      "version": "2.14.2"
+      "version": "2.15.0"
     },
     "inlinable_string 0.1.15": {
       "common_attrs": {
@@ -3661,7 +3873,7 @@
       ],
       "version": "1.0.19"
     },
-    "jiff 1.0.3": {
+    "jiff 1.1.1": {
       "common_attrs": {
         "crate_features": [
           "alloc",
@@ -3679,7 +3891,7 @@
           "common": [
             {
               "alias": "jcore",
-              "id": "jiff-core 1.0.2",
+              "id": "jiff-core 1.1.1",
               "target": "jiff_core"
             },
             {
@@ -3706,7 +3918,7 @@
           "selects": {
             "cfg(any())": [
               {
-                "id": "jiff-static 1.0.3",
+                "id": "jiff-static 1.1.1",
                 "target": "jiff_static"
               }
             ]
@@ -3724,8 +3936,8 @@
       "package_url": "https://github.com/BurntSushi/jiff",
       "repository": {
         "Http": {
-          "sha256": "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f",
-          "url": "https://static.crates.io/crates/jiff/1.0.3/download"
+          "sha256": "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec",
+          "url": "https://static.crates.io/crates/jiff/1.1.1/download"
         }
       },
       "targets": [
@@ -3736,9 +3948,9 @@
           }
         }
       ],
-      "version": "1.0.3"
+      "version": "1.1.1"
     },
-    "jiff-core 1.0.2": {
+    "jiff-core 1.1.1": {
       "common_attrs": {
         "crate_features": [
           "alloc",
@@ -3759,8 +3971,8 @@
       "package_url": "https://github.com/BurntSushi/jiff",
       "repository": {
         "Http": {
-          "sha256": "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f",
-          "url": "https://static.crates.io/crates/jiff-core/1.0.2/download"
+          "sha256": "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c",
+          "url": "https://static.crates.io/crates/jiff-core/1.1.1/download"
         }
       },
       "targets": [
@@ -3771,14 +3983,14 @@
           }
         }
       ],
-      "version": "1.0.2"
+      "version": "1.1.1"
     },
-    "jiff-static 1.0.3": {
+    "jiff-static 1.1.1": {
       "common_attrs": {
         "deps": [
           {
             "alias": "jcore",
-            "id": "jiff-core 1.0.2",
+            "id": "jiff-core 1.1.1",
             "target": "jiff_core"
           },
           {
@@ -3807,8 +4019,8 @@
       "package_url": "https://github.com/BurntSushi/jiff",
       "repository": {
         "Http": {
-          "sha256": "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8",
-          "url": "https://static.crates.io/crates/jiff-static/1.0.3/download"
+          "sha256": "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b",
+          "url": "https://static.crates.io/crates/jiff-static/1.1.1/download"
         }
       },
       "targets": [
@@ -3819,7 +4031,7 @@
           }
         }
       ],
-      "version": "1.0.3"
+      "version": "1.1.1"
     },
     "jiff-tzdb 1.0.0": {
       "common_attrs": {
@@ -3884,6 +4096,52 @@
         }
       ],
       "version": "1.0.0"
+    },
+    "jobserver 0.1.36": {
+      "common_attrs": {
+        "deps": {
+          "common": [],
+          "selects": {
+            "cfg(unix)": [
+              {
+                "id": "libc 0.2.191",
+                "target": "libc"
+              }
+            ],
+            "cfg(windows)": [
+              {
+                "id": "getrandom 0.4.3",
+                "target": "getrandom"
+              }
+            ]
+          }
+        },
+        "edition": "2021"
+      },
+      "library_target_name": "jobserver",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "jobserver",
+      "package_url": "https://github.com/rust-lang/jobserver-rs",
+      "repository": {
+        "Http": {
+          "sha256": "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2",
+          "url": "https://static.crates.io/crates/jobserver/0.1.36/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "jobserver",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.1.36"
     },
     "js-sys 0.3.107": {
       "common_attrs": {
@@ -4252,7 +4510,7 @@
             "target": "figment"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -4260,7 +4518,7 @@
             "target": "http_body_util"
           },
           {
-            "id": "hyper 1.13.0",
+            "id": "hyper 1.13.1",
             "target": "hyper"
           },
           {
@@ -4268,15 +4526,15 @@
             "target": "hyper_rustls"
           },
           {
-            "id": "hyper-util 0.1.21",
+            "id": "hyper-util 0.1.22",
             "target": "hyper_util"
           },
           {
-            "id": "indexmap 2.14.2",
+            "id": "indexmap 2.15.0",
             "target": "indexmap"
           },
           {
-            "id": "jiff 1.0.3",
+            "id": "jiff 1.1.1",
             "target": "jiff"
           },
           {
@@ -4288,7 +4546,7 @@
             "target": "ring"
           },
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
@@ -4316,7 +4574,7 @@
             "target": "thiserror"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "tokio 1.54.2",
             "target": "tokio"
           },
           {
@@ -4328,7 +4586,7 @@
             "target": "tracing_subscriber"
           },
           {
-            "id": "ureq 3.5.2",
+            "id": "ureq 3.6.0",
             "target": "ureq"
           },
           {
@@ -5052,6 +5310,35 @@
         }
       ],
       "version": "0.2.19"
+    },
+    "pkg-config 0.3.34": {
+      "common_attrs": {
+        "edition": "2021"
+      },
+      "library_target_name": "pkg_config",
+      "license": "MIT OR Apache-2.0",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "pkg-config",
+      "package_url": "https://github.com/rust-lang/pkg-config-rs",
+      "repository": {
+        "Http": {
+          "sha256": "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548",
+          "url": "https://static.crates.io/crates/pkg-config/0.3.34/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "pkg_config",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.3.34"
     },
     "portable-atomic 1.15.0": {
       "build_script_attrs": {},
@@ -5977,9 +6264,13 @@
       ],
       "version": "1.1.6"
     },
-    "rustls 0.23.46": {
+    "rustls 0.23.49": {
       "build_script_attrs": {
         "link_deps": [
+          {
+            "id": "aws-lc-rs 1.20.0",
+            "target": "aws_lc_rs"
+          },
           {
             "id": "ring 0.17.14",
             "target": "ring"
@@ -5988,6 +6279,8 @@
       },
       "common_attrs": {
         "crate_features": [
+          "aws-lc-rs",
+          "aws_lc_rs",
           "log",
           "logging",
           "ring",
@@ -5995,6 +6288,10 @@
           "tls12"
         ],
         "deps": [
+          {
+            "id": "aws-lc-rs 1.20.0",
+            "target": "aws_lc_rs"
+          },
           {
             "id": "log 0.4.35",
             "target": "log"
@@ -6042,8 +6339,8 @@
       "package_url": "https://github.com/rustls/rustls",
       "repository": {
         "Http": {
-          "sha256": "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf",
-          "url": "https://static.crates.io/crates/rustls/0.23.46/download"
+          "sha256": "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f",
+          "url": "https://static.crates.io/crates/rustls/0.23.49/download"
         }
       },
       "targets": [
@@ -6060,7 +6357,7 @@
           }
         }
       ],
-      "version": "0.23.46"
+      "version": "0.23.49"
     },
     "rustls-pki-types 1.16.0": {
       "common_attrs": {
@@ -6106,10 +6403,15 @@
       "common_attrs": {
         "crate_features": [
           "alloc",
+          "aws-lc-rs",
           "ring",
           "std"
         ],
         "deps": [
+          {
+            "id": "aws-lc-rs 1.20.0",
+            "target": "aws_lc_rs"
+          },
           {
             "id": "ring 0.17.14",
             "target": "ring"
@@ -7024,6 +7326,34 @@
       ],
       "version": "3.0.10"
     },
+    "sync_wrapper 1.0.3": {
+      "common_attrs": {
+        "edition": "2021"
+      },
+      "library_target_name": "sync_wrapper",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "sync_wrapper",
+      "package_url": "https://github.com/Actyx/sync_wrapper",
+      "repository": {
+        "Http": {
+          "sha256": "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb",
+          "url": "https://static.crates.io/crates/sync_wrapper/1.0.3/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "sync_wrapper",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.3"
+    },
     "synstructure 0.14.0": {
       "common_attrs": {
         "crate_features": [
@@ -7446,7 +7776,7 @@
       ],
       "version": "0.8.5"
     },
-    "tokio 1.54.1": {
+    "tokio 1.54.2": {
       "common_attrs": {
         "crate_features": [
           "bytes",
@@ -7518,8 +7848,8 @@
       "package_url": "https://github.com/tokio-rs/tokio",
       "repository": {
         "Http": {
-          "sha256": "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3",
-          "url": "https://static.crates.io/crates/tokio/1.54.1/download"
+          "sha256": "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312",
+          "url": "https://static.crates.io/crates/tokio/1.54.2/download"
         }
       },
       "targets": [
@@ -7530,7 +7860,7 @@
           }
         }
       ],
-      "version": "1.54.1"
+      "version": "1.54.2"
     },
     "tokio-macros 2.7.2": {
       "common_attrs": {
@@ -7581,11 +7911,11 @@
         ],
         "deps": [
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "tokio 1.54.2",
             "target": "tokio"
           }
         ],
@@ -8163,10 +8493,10 @@
       ],
       "version": "0.9.0"
     },
-    "ureq 3.5.2": {
+    "ureq 3.6.0": {
       "common_attrs": {
         "crate_features": [
-          "_ring",
+          "_aws-lc-rs",
           "_rustls",
           "_tls",
           "json",
@@ -8188,7 +8518,7 @@
             "target": "percent_encoding"
           },
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
@@ -8204,7 +8534,7 @@
             "target": "serde_json"
           },
           {
-            "id": "ureq-proto 0.7.1",
+            "id": "ureq-proto 0.7.2",
             "target": "ureq_proto"
           },
           {
@@ -8229,8 +8559,8 @@
       "package_url": "https://github.com/algesten/ureq",
       "repository": {
         "Http": {
-          "sha256": "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d",
-          "url": "https://static.crates.io/crates/ureq/3.5.2/download"
+          "sha256": "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4",
+          "url": "https://static.crates.io/crates/ureq/3.6.0/download"
         }
       },
       "targets": [
@@ -8241,9 +8571,9 @@
           }
         }
       ],
-      "version": "3.5.2"
+      "version": "3.6.0"
     },
-    "ureq-proto 0.7.1": {
+    "ureq-proto 0.7.2": {
       "common_attrs": {
         "crate_features": [
           "client"
@@ -8254,7 +8584,7 @@
             "target": "base64"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -8279,8 +8609,8 @@
       "package_url": "https://github.com/algesten/ureq-proto",
       "repository": {
         "Http": {
-          "sha256": "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3",
-          "url": "https://static.crates.io/crates/ureq-proto/0.7.1/download"
+          "sha256": "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57",
+          "url": "https://static.crates.io/crates/ureq-proto/0.7.2/download"
         }
       },
       "targets": [
@@ -8291,7 +8621,7 @@
           }
         }
       ],
-      "version": "0.7.1"
+      "version": "0.7.2"
     },
     "url 2.5.9": {
       "common_attrs": {
@@ -9974,26 +10304,26 @@
     "clap 4.6.10",
     "directories 6.0.0",
     "figment 0.10.19",
-    "http 1.5.0",
+    "http 1.6.0",
     "http-body-util 0.1.5",
-    "hyper 1.13.0",
+    "hyper 1.13.1",
     "hyper-rustls 0.27.10",
-    "hyper-util 0.1.21",
-    "indexmap 2.14.2",
-    "jiff 1.0.3",
+    "hyper-util 0.1.22",
+    "indexmap 2.15.0",
+    "jiff 1.1.1",
     "libc 0.2.191",
     "ring 0.17.14",
-    "rustls 0.23.46",
+    "rustls 0.23.49",
     "rustls-pki-types 1.16.0",
     "serde 1.0.230",
     "serde-saphyr 2.2.0",
     "serde_json 1.0.157",
     "sha2 0.11.3",
     "thiserror 2.0.21",
-    "tokio 1.54.1",
+    "tokio 1.54.2",
     "tracing 0.1.44",
     "tracing-subscriber 0.3.23",
-    "ureq 3.5.2",
+    "ureq 3.6.0",
     "url 2.5.9",
     "uuid 1.29.3",
     "webpki-root-certs 1.0.12",
