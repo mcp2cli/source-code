@@ -1,0 +1,32 @@
+# Every night: checks that can fail without a new commit. A new RustSec or
+# OSV advisory affects a release that did not change. GitHub notifies the
+# user who last changed the schedule when a scheduled run fails.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: tsok-org/.github/actions/setup-bazel@eaa9a8195ca8a8fd9f511745f9e6726eefd14c4a # v6.0.0
+        with:
+          github-token: ${{ github.token }}
+          cache-key: nightly
+      - run: bazel run @multitool//tools/cargo-deny:cwd -- --locked check advisories
+      - run: bazel run @multitool//tools/osv-scanner:cwd -- scan source --recursive .

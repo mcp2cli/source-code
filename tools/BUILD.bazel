@@ -1,0 +1,2 @@
+# Pinned CLI tools (rules_multitool): bazel run @multitool//tools/<name>.
+exports_files(["tools.lock.json"])

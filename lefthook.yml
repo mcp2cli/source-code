@@ -1,0 +1,20 @@
+# Git hooks. Install once per clone: `lefthook install`.
+# Hooks are a convenience for people; CI runs the same checks and is the gate.
+pre-commit:
+  parallel: true
+  commands:
+    gitleaks:
+      run: gitleaks git --staged --redact --no-banner
+    rustfmt:
+      glob: "*.rs"
+      run: rustfmt --edition 2024 {staged_files}
+      stage_fixed: true
+    buildifier:
+      glob: "{*.bazel,*.bzl,MODULE.bazel}"
+      run: buildifier {staged_files}
+      stage_fixed: true
+
+commit-msg:
+  commands:
+    dco:
+      run: grep -q '^Signed-off-by: ' {1} || { echo "commit needs a DCO sign-off (git commit -s)"; exit 1; }
