@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: tsok-org/.github/actions/setup-bazel@eaa9a8195ca8a8fd9f511745f9e6726eefd14c4a # v6.0.0
+      - uses: tsok-org/.github/actions/setup-bazel@bde3f8ed5ff16c7f93b633eb9d891805cf65f4b8 # v6.1.0
         with:
           github-token: ${{ github.token }}
           cache-key: nightly
