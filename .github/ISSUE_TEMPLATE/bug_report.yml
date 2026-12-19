@@ -1,0 +1,70 @@
+name: Bug report
+description: Something does not work as documented or expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. This issue is public: remove tokens, API keys and private URLs first.
+        For a vulnerability, [report it privately](https://github.com/mcp2cli/source-code/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands. A public MCP server or a small example server helps a lot.
+      placeholder: |
+        mcp2cli --url http://127.0.0.1:3001/mcp ls
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The full error. `MCP2CLI_LOGGING__LEVEL=debug` before the command shows more.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: mcp2cli version
+      description: From `mcp2cli --version`.
+      placeholder: 0.2.8
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 15 (Apple silicon), Ubuntu 24.04 x64
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installed with
+      options:
+        - install script
+        - npm
+        - Homebrew
+        - cargo install
+        - release archive
+        - built from source
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Server transport
+      options:
+        - Streamable HTTP
+        - stdio
+        - not sure, or not relevant
+  - type: textarea
+    id: context
+    attributes:
+      label: Config and server
+      description: The MCP server and its version, and the relevant part of your config, without secrets.

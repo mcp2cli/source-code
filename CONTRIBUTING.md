@@ -5,6 +5,7 @@ Thank you for your interest in mcp2cli.
 ## Before you start
 
 - Open an issue first for a change larger than a small fix.
+- Follow the [code of conduct](CODE_OF_CONDUCT.md).
 - Read `AGENTS.md`: it lists the build commands and the repo rules.
 
 ## Pull requests
@@ -15,6 +16,7 @@ Thank you for your interest in mcp2cli.
   [Developer Certificate of Origin](https://developercertificate.org/).
 - `CI / gate` must be green.
 - One logical change per pull request.
+- Output and site changes follow [ACCESSIBILITY.md](ACCESSIBILITY.md).
 
 ## Build and test
 
