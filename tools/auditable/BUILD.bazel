@@ -1,0 +1,9 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+# See defs.bzl.
+rust_binary(
+    name = "encode",
+    srcs = ["encode.rs"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+)

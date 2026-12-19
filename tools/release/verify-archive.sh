@@ -34,4 +34,10 @@ if ! grep -Eq "$want" <<<"$desc"; then
   echo "verify-archive: $archive: want /$want/, got: $desc" >&2
   exit 1
 fi
+# The crate list for SBOM scanners (tools/auditable). A linker drops an
+# unreferenced section without an error, so look for it in the final binary.
+if ! LC_ALL=C grep -aq '{"packages":\[{"dependencies":' "$work/$name/mcp2cli"; then
+  echo "verify-archive: $archive: the binary carries no crate list (.dep-v0)" >&2
+  exit 1
+fi
 echo "ok $triple: $desc"
