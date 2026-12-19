@@ -513,6 +513,13 @@ Events are written to `~/.local/share/mcp2cli/telemetry.ndjson` as newline-delim
 
 ---
 
+## Community
+
+- [Contributing](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md)
+- [Questions and ideas](https://github.com/mcp2cli/source-code/discussions)
+- [Accessibility](ACCESSIBILITY.md): what works, known gaps, and how to report a barrier
+- [Security policy](SECURITY.md)
+
 ## Stewardship
 
 `mcp2cli` is operated and developed by **TSOK — The Source of Knowledge

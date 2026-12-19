@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest something new or a change to how mcp2cli works.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task, and what stops you today. If it concerns one MCP server, name it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: If you have a command, flag or config in mind, show an example.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds you have tried
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this.

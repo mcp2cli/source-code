@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or help
+    url: https://github.com/mcp2cli/source-code/discussions/categories/q-a
+    about: Ask how to do something, or check whether something is a bug.
+  - name: Security vulnerability
+    url: https://github.com/mcp2cli/source-code/security/advisories/new
+    about: Report it privately. Please do not open a public issue.
+  - name: Documentation
+    url: https://mcp2cli.dev/docs
+    about: Guides and the command and config reference.

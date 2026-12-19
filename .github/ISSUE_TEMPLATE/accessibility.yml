@@ -1,0 +1,37 @@
+name: Accessibility barrier
+description: Something in the CLI, the docs or the website is hard or impossible for you to use.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling us. Share only what you want to: you do not need to describe a disability.
+        Known gaps are listed in [ACCESSIBILITY.md](https://github.com/mcp2cli/source-code/blob/main/ACCESSIBILITY.md).
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where is the barrier?
+      options:
+        - Command line
+        - Website (mcp2cli.dev)
+        - Documentation text
+        - Somewhere else
+    validations:
+      required: true
+  - type: textarea
+    id: barrier
+    attributes:
+      label: What were you trying to do, and what got in the way?
+      description: Include the command or the page address.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: Optional. Assistive technology, terminal or browser, operating system, and settings such as zoom or reduced motion.
+  - type: textarea
+    id: better
+    attributes:
+      label: What would work better for you?
+      description: Optional.
