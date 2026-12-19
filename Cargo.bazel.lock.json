@@ -1,5 +1,5 @@
 {
-  "checksum": "e6cf9f77cf73645dac71906a389596dc52a8fe93a94a45f5dd313615c1acd9a4",
+  "checksum": "12b6663de30894ada5bf9d810201686ed82bd6ca3c6089a7761365d1291a0b08",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -2582,7 +2582,7 @@
       ],
       "version": "0.5.0"
     },
-    "http 1.5.0": {
+    "http 1.6.0": {
       "common_attrs": {
         "crate_features": [
           "default",
@@ -2611,8 +2611,8 @@
       "package_url": "https://github.com/hyperium/http",
       "repository": {
         "Http": {
-          "sha256": "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0",
-          "url": "https://static.crates.io/crates/http/1.5.0/download"
+          "sha256": "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05",
+          "url": "https://static.crates.io/crates/http/1.6.0/download"
         }
       },
       "targets": [
@@ -2623,7 +2623,7 @@
           }
         }
       ],
-      "version": "1.5.0"
+      "version": "1.6.0"
     },
     "http-body 1.1.0": {
       "common_attrs": {
@@ -2633,7 +2633,7 @@
             "target": "bytes"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           }
         ],
@@ -2678,7 +2678,7 @@
             "target": "futures_core"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -2823,7 +2823,7 @@
       ],
       "version": "0.4.15"
     },
-    "hyper 1.13.0": {
+    "hyper 1.13.1": {
       "common_attrs": {
         "crate_features": [
           "client",
@@ -2845,7 +2845,7 @@
             "target": "futures_core"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -2873,7 +2873,7 @@
             "target": "smallvec"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "tokio 1.54.2",
             "target": "tokio"
           },
           {
@@ -2893,8 +2893,8 @@
       "package_url": "https://github.com/hyperium/hyper",
       "repository": {
         "Http": {
-          "sha256": "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3",
-          "url": "https://static.crates.io/crates/hyper/1.13.0/download"
+          "sha256": "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c",
+          "url": "https://static.crates.io/crates/hyper/1.13.1/download"
         }
       },
       "targets": [
@@ -2905,7 +2905,7 @@
           }
         }
       ],
-      "version": "1.13.0"
+      "version": "1.13.1"
     },
     "hyper-rustls 0.27.10": {
       "common_attrs": {
@@ -2918,23 +2918,23 @@
         ],
         "deps": [
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
-            "id": "hyper 1.13.0",
+            "id": "hyper 1.13.1",
             "target": "hyper"
           },
           {
-            "id": "hyper-util 0.1.21",
+            "id": "hyper-util 0.1.22",
             "target": "hyper_util"
           },
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "tokio 1.54.2",
             "target": "tokio"
           },
           {
@@ -2978,7 +2978,7 @@
       ],
       "version": "0.27.10"
     },
-    "hyper-util 0.1.21": {
+    "hyper-util 0.1.22": {
       "common_attrs": {
         "crate_features": [
           "client",
@@ -3001,7 +3001,7 @@
             "target": "futures_util"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -3013,7 +3013,7 @@
             "target": "httparse"
           },
           {
-            "id": "hyper 1.13.0",
+            "id": "hyper 1.13.1",
             "target": "hyper"
           },
           {
@@ -3029,7 +3029,11 @@
             "target": "socket2"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "sync_wrapper 1.0.3",
+            "target": "sync_wrapper"
+          },
+          {
+            "id": "tokio 1.54.2",
             "target": "tokio"
           },
           {
@@ -3053,8 +3057,8 @@
       "package_url": "https://github.com/hyperium/hyper-util",
       "repository": {
         "Http": {
-          "sha256": "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff",
-          "url": "https://static.crates.io/crates/hyper-util/0.1.21/download"
+          "sha256": "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a",
+          "url": "https://static.crates.io/crates/hyper-util/0.1.22/download"
         }
       },
       "targets": [
@@ -3065,7 +3069,7 @@
           }
         }
       ],
-      "version": "0.1.21"
+      "version": "0.1.22"
     },
     "icu_collections 2.4.0": {
       "common_attrs": {
@@ -3523,7 +3527,7 @@
       ],
       "version": "1.2.2"
     },
-    "indexmap 2.14.2": {
+    "indexmap 2.15.0": {
       "common_attrs": {
         "crate_features": [
           "default",
@@ -3557,8 +3561,8 @@
       "package_url": "https://github.com/indexmap-rs/indexmap",
       "repository": {
         "Http": {
-          "sha256": "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855",
-          "url": "https://static.crates.io/crates/indexmap/2.14.2/download"
+          "sha256": "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78",
+          "url": "https://static.crates.io/crates/indexmap/2.15.0/download"
         }
       },
       "targets": [
@@ -3569,7 +3573,7 @@
           }
         }
       ],
-      "version": "2.14.2"
+      "version": "2.15.0"
     },
     "inlinable_string 0.1.15": {
       "common_attrs": {
@@ -3661,7 +3665,7 @@
       ],
       "version": "1.0.19"
     },
-    "jiff 1.0.3": {
+    "jiff 1.1.1": {
       "common_attrs": {
         "crate_features": [
           "alloc",
@@ -3679,7 +3683,7 @@
           "common": [
             {
               "alias": "jcore",
-              "id": "jiff-core 1.0.2",
+              "id": "jiff-core 1.1.1",
               "target": "jiff_core"
             },
             {
@@ -3706,7 +3710,7 @@
           "selects": {
             "cfg(any())": [
               {
-                "id": "jiff-static 1.0.3",
+                "id": "jiff-static 1.1.1",
                 "target": "jiff_static"
               }
             ]
@@ -3724,8 +3728,8 @@
       "package_url": "https://github.com/BurntSushi/jiff",
       "repository": {
         "Http": {
-          "sha256": "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f",
-          "url": "https://static.crates.io/crates/jiff/1.0.3/download"
+          "sha256": "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec",
+          "url": "https://static.crates.io/crates/jiff/1.1.1/download"
         }
       },
       "targets": [
@@ -3736,9 +3740,9 @@
           }
         }
       ],
-      "version": "1.0.3"
+      "version": "1.1.1"
     },
-    "jiff-core 1.0.2": {
+    "jiff-core 1.1.1": {
       "common_attrs": {
         "crate_features": [
           "alloc",
@@ -3759,8 +3763,8 @@
       "package_url": "https://github.com/BurntSushi/jiff",
       "repository": {
         "Http": {
-          "sha256": "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f",
-          "url": "https://static.crates.io/crates/jiff-core/1.0.2/download"
+          "sha256": "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c",
+          "url": "https://static.crates.io/crates/jiff-core/1.1.1/download"
         }
       },
       "targets": [
@@ -3771,14 +3775,14 @@
           }
         }
       ],
-      "version": "1.0.2"
+      "version": "1.1.1"
     },
-    "jiff-static 1.0.3": {
+    "jiff-static 1.1.1": {
       "common_attrs": {
         "deps": [
           {
             "alias": "jcore",
-            "id": "jiff-core 1.0.2",
+            "id": "jiff-core 1.1.1",
             "target": "jiff_core"
           },
           {
@@ -3807,8 +3811,8 @@
       "package_url": "https://github.com/BurntSushi/jiff",
       "repository": {
         "Http": {
-          "sha256": "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8",
-          "url": "https://static.crates.io/crates/jiff-static/1.0.3/download"
+          "sha256": "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b",
+          "url": "https://static.crates.io/crates/jiff-static/1.1.1/download"
         }
       },
       "targets": [
@@ -3819,7 +3823,7 @@
           }
         }
       ],
-      "version": "1.0.3"
+      "version": "1.1.1"
     },
     "jiff-tzdb 1.0.0": {
       "common_attrs": {
@@ -4252,7 +4256,7 @@
             "target": "figment"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -4260,7 +4264,7 @@
             "target": "http_body_util"
           },
           {
-            "id": "hyper 1.13.0",
+            "id": "hyper 1.13.1",
             "target": "hyper"
           },
           {
@@ -4268,15 +4272,15 @@
             "target": "hyper_rustls"
           },
           {
-            "id": "hyper-util 0.1.21",
+            "id": "hyper-util 0.1.22",
             "target": "hyper_util"
           },
           {
-            "id": "indexmap 2.14.2",
+            "id": "indexmap 2.15.0",
             "target": "indexmap"
           },
           {
-            "id": "jiff 1.0.3",
+            "id": "jiff 1.1.1",
             "target": "jiff"
           },
           {
@@ -4288,7 +4292,7 @@
             "target": "ring"
           },
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
@@ -4316,7 +4320,7 @@
             "target": "thiserror"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "tokio 1.54.2",
             "target": "tokio"
           },
           {
@@ -4328,7 +4332,7 @@
             "target": "tracing_subscriber"
           },
           {
-            "id": "ureq 3.5.2",
+            "id": "ureq 3.6.0",
             "target": "ureq"
           },
           {
@@ -5977,7 +5981,7 @@
       ],
       "version": "1.1.6"
     },
-    "rustls 0.23.46": {
+    "rustls 0.23.49": {
       "build_script_attrs": {
         "link_deps": [
           {
@@ -6042,8 +6046,8 @@
       "package_url": "https://github.com/rustls/rustls",
       "repository": {
         "Http": {
-          "sha256": "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf",
-          "url": "https://static.crates.io/crates/rustls/0.23.46/download"
+          "sha256": "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f",
+          "url": "https://static.crates.io/crates/rustls/0.23.49/download"
         }
       },
       "targets": [
@@ -6060,7 +6064,7 @@
           }
         }
       ],
-      "version": "0.23.46"
+      "version": "0.23.49"
     },
     "rustls-pki-types 1.16.0": {
       "common_attrs": {
@@ -7024,6 +7028,34 @@
       ],
       "version": "3.0.10"
     },
+    "sync_wrapper 1.0.3": {
+      "common_attrs": {
+        "edition": "2021"
+      },
+      "library_target_name": "sync_wrapper",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "name": "sync_wrapper",
+      "package_url": "https://github.com/Actyx/sync_wrapper",
+      "repository": {
+        "Http": {
+          "sha256": "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb",
+          "url": "https://static.crates.io/crates/sync_wrapper/1.0.3/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "sync_wrapper",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "1.0.3"
+    },
     "synstructure 0.14.0": {
       "common_attrs": {
         "crate_features": [
@@ -7446,7 +7478,7 @@
       ],
       "version": "0.8.5"
     },
-    "tokio 1.54.1": {
+    "tokio 1.54.2": {
       "common_attrs": {
         "crate_features": [
           "bytes",
@@ -7518,8 +7550,8 @@
       "package_url": "https://github.com/tokio-rs/tokio",
       "repository": {
         "Http": {
-          "sha256": "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3",
-          "url": "https://static.crates.io/crates/tokio/1.54.1/download"
+          "sha256": "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312",
+          "url": "https://static.crates.io/crates/tokio/1.54.2/download"
         }
       },
       "targets": [
@@ -7530,7 +7562,7 @@
           }
         }
       ],
-      "version": "1.54.1"
+      "version": "1.54.2"
     },
     "tokio-macros 2.7.2": {
       "common_attrs": {
@@ -7581,11 +7613,11 @@
         ],
         "deps": [
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
-            "id": "tokio 1.54.1",
+            "id": "tokio 1.54.2",
             "target": "tokio"
           }
         ],
@@ -8163,14 +8195,12 @@
       ],
       "version": "0.9.0"
     },
-    "ureq 3.5.2": {
+    "ureq 3.6.0": {
       "common_attrs": {
         "crate_features": [
-          "_ring",
           "_rustls",
           "_tls",
           "json",
-          "rustls",
           "rustls-no-provider",
           "rustls-webpki-roots"
         ],
@@ -8188,7 +8218,7 @@
             "target": "percent_encoding"
           },
           {
-            "id": "rustls 0.23.46",
+            "id": "rustls 0.23.49",
             "target": "rustls"
           },
           {
@@ -8204,7 +8234,7 @@
             "target": "serde_json"
           },
           {
-            "id": "ureq-proto 0.7.1",
+            "id": "ureq-proto 0.7.2",
             "target": "ureq_proto"
           },
           {
@@ -8229,8 +8259,8 @@
       "package_url": "https://github.com/algesten/ureq",
       "repository": {
         "Http": {
-          "sha256": "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d",
-          "url": "https://static.crates.io/crates/ureq/3.5.2/download"
+          "sha256": "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4",
+          "url": "https://static.crates.io/crates/ureq/3.6.0/download"
         }
       },
       "targets": [
@@ -8241,9 +8271,9 @@
           }
         }
       ],
-      "version": "3.5.2"
+      "version": "3.6.0"
     },
-    "ureq-proto 0.7.1": {
+    "ureq-proto 0.7.2": {
       "common_attrs": {
         "crate_features": [
           "client"
@@ -8254,7 +8284,7 @@
             "target": "base64"
           },
           {
-            "id": "http 1.5.0",
+            "id": "http 1.6.0",
             "target": "http"
           },
           {
@@ -8279,8 +8309,8 @@
       "package_url": "https://github.com/algesten/ureq-proto",
       "repository": {
         "Http": {
-          "sha256": "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3",
-          "url": "https://static.crates.io/crates/ureq-proto/0.7.1/download"
+          "sha256": "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57",
+          "url": "https://static.crates.io/crates/ureq-proto/0.7.2/download"
         }
       },
       "targets": [
@@ -8291,7 +8321,7 @@
           }
         }
       ],
-      "version": "0.7.1"
+      "version": "0.7.2"
     },
     "url 2.5.9": {
       "common_attrs": {
@@ -9974,26 +10004,26 @@
     "clap 4.6.10",
     "directories 6.0.0",
     "figment 0.10.19",
-    "http 1.5.0",
+    "http 1.6.0",
     "http-body-util 0.1.5",
-    "hyper 1.13.0",
+    "hyper 1.13.1",
     "hyper-rustls 0.27.10",
-    "hyper-util 0.1.21",
-    "indexmap 2.14.2",
-    "jiff 1.0.3",
+    "hyper-util 0.1.22",
+    "indexmap 2.15.0",
+    "jiff 1.1.1",
     "libc 0.2.191",
     "ring 0.17.14",
-    "rustls 0.23.46",
+    "rustls 0.23.49",
     "rustls-pki-types 1.16.0",
     "serde 1.0.230",
     "serde-saphyr 3.0.0",
     "serde_json 1.0.157",
     "sha2 0.11.3",
     "thiserror 2.0.21",
-    "tokio 1.54.1",
+    "tokio 1.54.2",
     "tracing 0.1.44",
     "tracing-subscriber 0.3.23",
-    "ureq 3.5.2",
+    "ureq 3.6.0",
     "url 2.5.9",
     "uuid 1.29.3",
     "webpki-root-certs 1.0.12",

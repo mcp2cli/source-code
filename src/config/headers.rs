@@ -128,7 +128,9 @@ fn resolve_with(
             let name = HeaderName::from_bytes(name.trim().as_bytes())
                 .map_err(|_| anyhow!("'{name}' is not a valid HTTP header name"))?;
             // Never echo the value: it is often a credential.
-            let value = HeaderValue::from_str(value.trim()).map_err(|_| {
+            // `from_bytes`, not `from_str`: the latter refuses non-ASCII text,
+            // and a value can be a path such as `/home/josé/app` (sent as UTF-8).
+            let value = HeaderValue::from_bytes(value.trim().as_bytes()).map_err(|_| {
                 anyhow!("server.headers.{name}: value contains characters not allowed in an HTTP header (e.g. a newline)")
             })?;
             Ok((name, value))
@@ -294,6 +296,13 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!error.contains("secret"), "{error}");
+    }
+
+    #[test]
+    fn a_non_ascii_value_is_sent_as_utf8() {
+        let headers = map(&[("IJ_MCP_SERVER_PROJECT_PATH", "/home/josé/app")]);
+        let resolved = resolve_with(&headers, &env).unwrap();
+        assert_eq!(resolved[0].1.as_bytes(), "/home/josé/app".as_bytes());
     }
 
     #[test]
