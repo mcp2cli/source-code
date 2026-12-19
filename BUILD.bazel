@@ -8,6 +8,7 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//tools/auditable:defs.bzl", "dependency_data")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -33,11 +34,20 @@ rust_library(
     deps = all_crate_deps(normal = True),
 )
 
+# The crates in the binary, for SBOM and vulnerability scanners.
+dependency_data(
+    name = "dependency_data",
+    crate = "mcp2cli",
+    version = VERSION,
+    deps = [":mcp2cli_lib"] + all_crate_deps(normal = True),
+)
+
 rust_binary(
     name = "mcp2cli",
     srcs = ["src/main.rs"],
     aliases = aliases(),
     edition = "2024",
+    link_deps = [":dependency_data"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     version = VERSION,
     visibility = ["//visibility:public"],
