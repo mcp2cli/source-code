@@ -15,9 +15,9 @@
 //! roots are never removed — unsetting `SSL_CERT_FILE` restores exactly
 //! the previous behavior.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use rustls::{ClientConfig, RootCertStore};
+use rustls::{ClientConfig, RootCertStore, crypto::CryptoProvider};
 use rustls_pki_types::{CertificateDer, pem::PemObject};
 
 /// Extra CA certificates from `SSL_CERT_FILE`, if set. Unreadable files and
@@ -79,9 +79,21 @@ pub fn root_cert_store() -> RootCertStore {
     store
 }
 
+/// The crypto backend for every TLS connection. Always passed explicitly:
+/// rustls panics when it has to choose and a dependency enables a second one.
+///
+/// rustls deprecates ring because it has no post-quantum key exchange. The
+/// alternative, aws-lc-rs, adds a C build to every release target.
+#[allow(deprecated)]
+fn crypto_provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// rustls client config for the hyper-based MCP transport.
 pub fn client_config() -> ClientConfig {
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default TLS versions")
         .with_root_certificates(root_cert_store())
         .with_no_client_auth()
 }
@@ -106,7 +118,10 @@ fn ureq_tls_config() -> ureq::tls::TlsConfig {
             .collect::<Vec<_>>()
             .into()
     };
-    TlsConfig::builder().root_certs(roots).build()
+    TlsConfig::builder()
+        .root_certs(roots)
+        .unversioned_rustls_crypto_provider(crypto_provider())
+        .build()
 }
 
 /// A blocking HTTPS agent with mcp2cli's trust policy. HTTP error statuses

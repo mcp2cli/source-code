@@ -1742,7 +1742,7 @@ impl StreamableHttpMcpClient {
             builder.header(header::ACCEPT, "text/event-stream")
         };
         if let Some(last_event_id) = last_event_id {
-            builder = builder.header("last-event-id", last_event_id);
+            builder = builder.header("last-event-id", last_event_id.as_bytes());
         }
 
         if let Some(version) = &wire_headers.protocol_version {
