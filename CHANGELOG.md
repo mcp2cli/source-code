@@ -1,3 +1,12 @@
+# Changelog
+
+## 0.2.9 (2026-12-20)
+
+### Fixes
+
+- **release:** the binary carries the list of its crates (#45) (c268e5c)
+- **site:** session id from the Web Crypto CSPRNG only (#36) (3d0fd85)
+
 ## 0.2.7 (2026-12-11)
 
 ### Features
