@@ -945,9 +945,7 @@ pub struct RuntimeLayout {
 impl RuntimeLayout {
     pub fn discover() -> Self {
         let project_dirs = ProjectDirs::from("org", "tsok", "mcp2cli");
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
 
         let config_root = std::env::var_os("MCP2CLI_CONFIG_DIR")
             .map(PathBuf::from)

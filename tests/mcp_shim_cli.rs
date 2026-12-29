@@ -1,10 +1,9 @@
 //! CLI tests for the `mcp-<server>-<tool>` shim dispatch path.
 //!
-//! Uses Unix's `CommandExt::arg0` to rename argv[0] without needing a
-//! symlink on disk — keeps the fixture hermetic and avoids racing on
-//! filesystem cleanup.
+//! Use the launcher override where argv[0] cannot be changed.
 
 use assert_cmd::cargo::CommandCargoExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -14,7 +13,10 @@ fn spawn_as(argv0: &str, args: &[&str], envs: &[(&str, &std::path::Path)]) -> st
         .get_program()
         .to_owned();
     let mut cmd = Command::new(&path);
+    #[cfg(unix)]
     cmd.arg0(argv0);
+    #[cfg(not(unix))]
+    cmd.env("MCP2CLI_INVOKED_AS", argv0);
     for a in args {
         cmd.arg(a);
     }
@@ -124,6 +126,9 @@ fn shim_without_help_reports_no_dial_target_when_env_unset() {
     );
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
+    #[cfg(not(target_os = "linux"))]
+    assert!(stderr.contains("requires Linux"), "stderr: {stderr}");
+    #[cfg(target_os = "linux")]
     assert!(
         stderr.contains("no dial target configured")
             && stderr.contains("MCP_SHIM_UNIX_DIR")

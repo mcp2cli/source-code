@@ -549,7 +549,7 @@ fn host_config_list_succeeds_empty() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn link_create_produces_symlink() {
+fn link_create_produces_executable_alias() {
     let fixture = TestFixture::new();
     fixture.write_stdio_config("mylink");
 
@@ -569,8 +569,9 @@ fn link_create_produces_symlink() {
         .stdout(predicate::str::contains("link:"))
         .stdout(predicate::str::contains("target:"));
 
-    let link_path = link_dir.join("mylink");
-    assert!(link_path.exists(), "symlink should exist");
+    let link_path = link_dir.join(format!("mylink{}", std::env::consts::EXE_SUFFIX));
+    assert!(link_path.is_file(), "alias should exist");
+    #[cfg(unix)]
     assert!(
         std::fs::symlink_metadata(&link_path)
             .unwrap()
@@ -578,6 +579,17 @@ fn link_create_produces_symlink() {
             .is_symlink(),
         "should be a symlink"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn daemon_explains_direct_mode() {
+    let fixture = TestFixture::new();
+    mcp2cli_cmd(&fixture)
+        .args(["daemon", "status"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("run commands directly"));
 }
 
 #[test]
@@ -744,7 +756,9 @@ fn symlinked_binary_invokes_named_config() {
         .success();
 
     // Invoke through the symlink
-    let mut cmd = assert_cmd::Command::new(link_dir.join("aliasflow"));
+    let mut cmd = assert_cmd::Command::new(
+        link_dir.join(format!("aliasflow{}", std::env::consts::EXE_SUFFIX)),
+    );
     cmd.env("MCP2CLI_CONFIG_DIR", fixture.config_dir());
     cmd.env("MCP2CLI_DATA_DIR", fixture.data_dir());
     cmd.arg("invoke")
@@ -776,7 +790,9 @@ fn symlinked_binary_discover_through_alias() {
         .assert()
         .success();
 
-    let mut cmd = assert_cmd::Command::new(link_dir.join("aliasdiscover"));
+    let mut cmd = assert_cmd::Command::new(
+        link_dir.join(format!("aliasdiscover{}", std::env::consts::EXE_SUFFIX)),
+    );
     cmd.env("MCP2CLI_CONFIG_DIR", fixture.config_dir());
     cmd.env("MCP2CLI_DATA_DIR", fixture.data_dir());
     cmd.arg("discover")
@@ -1135,12 +1151,16 @@ fn init_email_package(fixture: &TestFixture, extra_args: &[&str]) -> std::path::
 fn packaged_cli(fixture: &TestFixture, package: &std::path::Path) -> assert_cmd::Command {
     let home = fixture.dir.path().join("home");
     let mut cmd = assert_cmd::Command::cargo_bin("mcp2cli").expect("binary should be built");
+    #[cfg(windows)]
+    cmd.env("MCP2CLI_CONFIG_DIR", home.join("config"))
+        .env("MCP2CLI_DATA_DIR", home.join("data"));
+    #[cfg(not(windows))]
     cmd.env_remove("MCP2CLI_CONFIG_DIR")
         .env_remove("MCP2CLI_DATA_DIR")
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("MCP2CLI_TELEMETRY", "off")
+        .env("XDG_DATA_HOME", home.join(".local/share"));
+    cmd.env("MCP2CLI_TELEMETRY", "off")
         .env("MCP2CLI_INVOKED_AS", "email")
         .env("MCP2CLI_CONFIG", package.join("email.yaml"))
         .env("MCP2CLI_BRANDING__VERSION", "2.0.0")
@@ -1161,7 +1181,7 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
             if path.is_dir() {
                 pending.push(path);
             } else if let Ok(relative) = path.strip_prefix(dir) {
-                found.push(relative.to_string_lossy().into_owned());
+                found.push(relative.to_string_lossy().replace('\\', "/"));
             }
         }
     }

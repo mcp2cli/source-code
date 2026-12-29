@@ -48,10 +48,10 @@ use clap::error::ErrorKind;
 use crate::{
     apps::{AppContext, bridge, manifest::CommandManifest},
     cli::{
-        ConfigCommand, DaemonCommand, HostCommand, LinkCommand, ManCommand, PackageCommand,
-        PackageSourceArgs, UseArgs, config_show_output, configs_list_output, link_create_output,
-        man_install_output, package_init_output, package_snapshot_output, parse_host_cli,
-        use_clear_output, use_config_output, use_status_output,
+        ConfigCommand, HostCommand, LinkCommand, ManCommand, PackageCommand, PackageSourceArgs,
+        UseArgs, config_show_output, configs_list_output, link_create_output, man_install_output,
+        package_init_output, package_snapshot_output, parse_host_cli, use_clear_output,
+        use_config_output, use_status_output,
     },
     config::{
         ConfigCreateOptions, ResolvedAppConfig, RuntimeLayout, active_config_load_status,
@@ -301,6 +301,13 @@ impl RuntimeHost {
                     man_install_output(&page_path)
                 }
             },
+            #[cfg(not(unix))]
+            HostCommand::Daemon(_) => {
+                return Err(anyhow!(
+                    "daemon requires Unix sockets; run commands directly without a daemon"
+                ));
+            }
+            #[cfg(unix)]
             HostCommand::Daemon(args) => {
                 return self.handle_daemon(args, output_format).await;
             }
@@ -449,6 +456,13 @@ impl RuntimeHost {
                 }
             }
 
+            #[cfg(not(unix))]
+            if events.local_socket_path.is_some() {
+                tracing::warn!(
+                    "events.local_socket_path requires Unix sockets; skipping this sink"
+                );
+            }
+            #[cfg(unix)]
             if let Some(path) = &events.local_socket_path {
                 sinks.push(Arc::new(super::UnixSocketSink::new(path.clone())));
             }
@@ -565,7 +579,7 @@ impl RuntimeHost {
         fs::create_dir_all(&link_dir)
             .with_context(|| format!("failed to create link directory: {}", link_dir.display()))?;
 
-        let link_path = link_dir.join(name);
+        let link_path = link_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         if fs::symlink_metadata(&link_path).is_ok() {
             if !force {
                 return Err(anyhow!("link already exists: {}", link_path.display()));
@@ -586,22 +600,29 @@ impl RuntimeHost {
             })?;
         }
 
-        #[cfg(not(unix))]
-        {
-            return Err(anyhow!(
-                "link creation is currently only implemented on unix"
-            ));
+        #[cfg(windows)]
+        if let Err(error) = fs::hard_link(&target_path, &link_path) {
+            if error.kind() != std::io::ErrorKind::CrossesDevices {
+                return Err(error).with_context(|| {
+                    format!("failed to create hard link {}", link_path.display())
+                });
+            }
+            let mut source = fs::File::open(&target_path)?;
+            let mut alias = fs::File::create_new(&link_path)?;
+            std::io::copy(&mut source, &mut alias)?;
         }
 
         Ok((link_path, target_path))
     }
 
+    #[cfg(unix)]
     async fn handle_daemon(
         &self,
         args: crate::cli::DaemonArgs,
         output_format: OutputFormat,
     ) -> Result<()> {
         use super::daemon;
+        use crate::cli::DaemonCommand;
 
         match args.command {
             DaemonCommand::Start { name } => {
@@ -846,8 +867,13 @@ fn run_mcp_shim(
     // request from argv (`key=value` pairs and `--json '{…}'`). The
     // raw-NDJSON escape hatch is `--ndjson` — useful for testing or
     // when the caller has a hand-built request body.
+    #[cfg(not(target_os = "linux"))]
+    return Err(anyhow!("mcp shim transport requires Linux"));
+
+    #[cfg(target_os = "linux")]
     let raw_pipe = forwarded_argv.iter().any(|a| a == OsStr::new("--ndjson"));
 
+    #[cfg(target_os = "linux")]
     match crate::mcp::vsock_shim::target_from_env(server, cache.vsock_port) {
         Some(target) => {
             tracing::debug!(
@@ -904,6 +930,7 @@ fn run_mcp_shim(
 ///
 /// Bare positional args (no `=`, not `--json`) are rejected with a
 /// clear error so we never silently drop input.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_tool_args(argv: &[std::ffi::OsString]) -> anyhow::Result<serde_json::Value> {
     use serde_json::{Map, Value};
     let mut map: Map<String, Value> = Map::new();
@@ -943,6 +970,7 @@ pub(crate) fn parse_tool_args(argv: &[std::ffi::OsString]) -> anyhow::Result<ser
     Ok(Value::Object(map))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn read_json_arg(s: &std::ffi::OsStr) -> anyhow::Result<serde_json::Value> {
     let s = s
         .to_str()
@@ -955,6 +983,7 @@ fn read_json_arg(s: &std::ffi::OsStr) -> anyhow::Result<serde_json::Value> {
     serde_json::from_slice(&bytes).map_err(|e| anyhow!("--json parse: {e}"))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn merge_object(
     into: &mut serde_json::Map<String, serde_json::Value>,
     body: serde_json::Value,
@@ -973,6 +1002,7 @@ fn merge_object(
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn other_kind(v: &serde_json::Value) -> &'static str {
     match v {
         serde_json::Value::Null => "null",
@@ -988,6 +1018,7 @@ fn other_kind(v: &serde_json::Value) -> &'static str {
 /// Conservatively, only attempt JSON parse when the first char hints
 /// at a JSON literal — avoids surprising the user when their string
 /// happens to contain a colon or a brace.
+#[cfg(any(target_os = "linux", test))]
 fn parse_value(s: &str) -> serde_json::Value {
     let looks_like_json = matches!(
         s.chars().next(),

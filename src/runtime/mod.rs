@@ -26,6 +26,7 @@
 //! - [`token_store`] — owner-only (0600) store for bearer tokens, OAuth
 //!   refresh material, and per-issuer client registrations.
 
+#[cfg(unix)]
 pub mod daemon;
 mod events;
 mod host;
@@ -36,7 +37,9 @@ mod token_store;
 
 pub use events::{EventBroker, EventSink, MemoryEventSink, RuntimeEvent, StderrEventSink};
 pub use host::{RuntimeHost, RuntimeServices};
-pub use sinks::{CommandExecSink, HttpWebhookSink, SseServerSink, UnixSocketSink};
+#[cfg(unix)]
+pub use sinks::UnixSocketSink;
+pub use sinks::{CommandExecSink, HttpWebhookSink, SseServerSink};
 pub use snapshot::{InventorySnapshot, SNAPSHOT_SCHEMA_VERSION};
 pub use state::{
     AuthSessionRecord, AuthSessionState, CategoryFreshness, DiscoveryInventoryView, JobRecord,

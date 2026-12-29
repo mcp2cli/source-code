@@ -717,7 +717,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir should be created");
         let out = dir.path().join("email-cli");
         let mut source = source(TransportKind::Stdio);
-        source.config.server.stdio.command = Some("/home/author/bin/email-mcp".to_owned());
+        let command = dir.path().join("email-mcp").display().to_string();
+        source.config.server.stdio.command = Some(command.clone());
         source.config.server.stdio.cwd = Some("/home/author/work".to_owned());
         source
             .config
@@ -745,10 +746,7 @@ mod tests {
         let warnings = report.warnings.join("\n");
         assert!(warnings.contains("EMAIL_API_KEY"), "{warnings}");
         assert!(warnings.contains("server.stdio.cwd"), "{warnings}");
-        assert!(
-            warnings.contains("/home/author/bin/email-mcp"),
-            "{warnings}"
-        );
+        assert!(warnings.contains(&command), "{warnings}");
     }
 
     #[test]

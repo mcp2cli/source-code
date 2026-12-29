@@ -1176,13 +1176,15 @@ fn pkce_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest)
 }
 
-fn open_browser(url: &str, configured_command: Option<&str>) -> Result<()> {
+pub(crate) fn open_browser(url: &str, configured_command: Option<&str>) -> Result<()> {
     let mut parts: Vec<&str> = configured_command
         .map(str::split_whitespace)
         .map(Iterator::collect)
         .unwrap_or_default();
     if parts.is_empty() {
         parts.push(default_browser_command()?);
+        #[cfg(windows)]
+        parts.push("url.dll,FileProtocolHandler");
     }
     let command = parts.remove(0);
     Command::new(command)
@@ -1206,7 +1208,7 @@ fn default_browser_command() -> Result<&'static str> {
     }
     #[cfg(target_os = "windows")]
     {
-        Ok("cmd")
+        Ok("rundll32.exe")
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -1217,6 +1219,7 @@ fn default_browser_command() -> Result<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -1612,6 +1615,7 @@ mod tests {
 
     /// Knobs for the fake authorization server. JSON fragments may use
     /// `{base}` for the server's own origin.
+    #[cfg(unix)]
     #[derive(Clone)]
     struct FakeAs {
         /// Extra AS metadata members (a JSON fragment starting with `,`).
@@ -1626,6 +1630,7 @@ mod tests {
         token_body: &'static str,
     }
 
+    #[cfg(unix)]
     impl Default for FakeAs {
         fn default() -> Self {
             Self {
@@ -1640,8 +1645,10 @@ mod tests {
     }
 
     /// Everything the fake server saw, as raw HTTP requests.
+    #[cfg(unix)]
     type Requests = Arc<Mutex<Vec<String>>>;
 
+    #[cfg(unix)]
     fn requests_to(requests: &Requests, path: &str) -> Vec<String> {
         requests
             .lock()
@@ -1657,11 +1664,13 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     fn body_of(request: &str) -> &str {
         request.split("\r\n\r\n").nth(1).unwrap_or("")
     }
 
     /// Start the fake server on a detached thread; returns its base URL.
+    #[cfg(unix)]
     fn start_fake_as(fake: FakeAs) -> (String, Requests) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -2058,6 +2067,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn write_response(
         stream: &mut std::net::TcpStream,
         status: &str,
@@ -2079,6 +2089,7 @@ mod tests {
         let _ = stream.write_all(response.as_bytes());
     }
 
+    #[cfg(unix)]
     fn read_test_request(stream: &mut std::net::TcpStream) -> String {
         stream
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -2098,6 +2109,7 @@ mod tests {
         String::from_utf8_lossy(&request).to_string()
     }
 
+    #[cfg(unix)]
     fn has_complete_http_request(request: &[u8]) -> bool {
         let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
             return false;

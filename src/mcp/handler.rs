@@ -690,22 +690,7 @@ fn handle_url_elicitation(request: &JsonRpcRequest, params: &Value) -> Result<Js
 
 /// Best-effort platform browser opener.
 fn open_url_in_browser(url: &str) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    let cmd = "open";
-    #[cfg(target_os = "linux")]
-    let cmd = "xdg-open";
-    #[cfg(target_os = "windows")]
-    let cmd = "start";
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    return Err(anyhow!("unsupported platform for browser opening"));
-
-    std::process::Command::new(cmd)
-        .arg(url)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| anyhow!("failed to launch browser ({}): {}", cmd, e))?;
-    Ok(())
+    crate::auth::oauth::open_browser(url, None)
 }
 
 // ---------------------------------------------------------------------------

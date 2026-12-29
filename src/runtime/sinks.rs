@@ -87,11 +87,13 @@ impl EventSink for HttpWebhookSink {
 // Unix Domain Socket Sink — writes newline-delimited JSON to a UDS
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
 pub struct UnixSocketSink {
     path: String,
     runtime: tokio::runtime::Handle,
 }
 
+#[cfg(unix)]
 impl UnixSocketSink {
     pub fn new(path: String) -> Self {
         Self {
@@ -101,6 +103,7 @@ impl UnixSocketSink {
     }
 }
 
+#[cfg(unix)]
 impl EventSink for UnixSocketSink {
     fn emit(&self, event: &RuntimeEvent) {
         let mut line = match serde_json::to_vec(event) {
@@ -272,13 +275,18 @@ impl EventSink for CommandExecSink {
         let command = self.command_template.clone();
 
         self.runtime.spawn(async move {
+            #[cfg(windows)]
+            let mut child = tokio::process::Command::new("cmd.exe");
+            #[cfg(windows)]
+            child.args(["/D", "/S", "/C"]).raw_arg(&command);
+            #[cfg(not(windows))]
             let mut child = tokio::process::Command::new("sh");
+            #[cfg(not(windows))]
+            child.arg("-c").arg(&command);
             for name in crate::dispatch::LAUNCHER_ENV {
                 child.env_remove(name);
             }
             let result = child
-                .arg("-c")
-                .arg(&command)
                 .env("MCP_EVENT_TYPE", &event_type)
                 .env("MCP_EVENT_JSON", &json_str)
                 .env("MCP_EVENT_APP_ID", &app_id)
@@ -316,6 +324,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     async fn unix_socket_sink_constructs_without_existing_socket() {
         let _sink = UnixSocketSink::new("/tmp/nonexistent-test-socket.sock".to_owned());
         // Sink construction should not fail even if the socket doesn't exist.
