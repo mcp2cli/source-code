@@ -867,13 +867,13 @@ fn run_mcp_shim(
     // request from argv (`key=value` pairs and `--json '{…}'`). The
     // raw-NDJSON escape hatch is `--ndjson` — useful for testing or
     // when the caller has a hand-built request body.
-    #[cfg(not(target_os = "linux"))]
-    return Err(anyhow!("mcp shim transport requires Linux"));
+    #[cfg(not(unix))]
+    return Err(anyhow!("mcp shim transport requires Unix"));
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let raw_pipe = forwarded_argv.iter().any(|a| a == OsStr::new("--ndjson"));
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     match crate::mcp::vsock_shim::target_from_env(server, cache.vsock_port) {
         Some(target) => {
             tracing::debug!(
@@ -908,7 +908,7 @@ fn run_mcp_shim(
             eprintln!(
                 "mcp shim: `{invoked_as}` → server=`{server}` tool=`{tool}`: \
                  no dial target configured. Set MCP_SHIM_UNIX_DIR=<dir> (dev: \
-                 expects <dir>/{server}.sock) or MCP_HOST_CID=<cid> (AF_VSOCK). \
+                 expects <dir>/{server}.sock) or MCP_HOST_CID=<cid> (Linux AF_VSOCK). \
                  Run with --help for offline tool details."
             );
             Err(anyhow!("mcp shim: no dial target"))
@@ -930,7 +930,7 @@ fn run_mcp_shim(
 ///
 /// Bare positional args (no `=`, not `--json`) are rejected with a
 /// clear error so we never silently drop input.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 pub(crate) fn parse_tool_args(argv: &[std::ffi::OsString]) -> anyhow::Result<serde_json::Value> {
     use serde_json::{Map, Value};
     let mut map: Map<String, Value> = Map::new();
@@ -970,7 +970,7 @@ pub(crate) fn parse_tool_args(argv: &[std::ffi::OsString]) -> anyhow::Result<ser
     Ok(Value::Object(map))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 fn read_json_arg(s: &std::ffi::OsStr) -> anyhow::Result<serde_json::Value> {
     let s = s
         .to_str()
@@ -983,7 +983,7 @@ fn read_json_arg(s: &std::ffi::OsStr) -> anyhow::Result<serde_json::Value> {
     serde_json::from_slice(&bytes).map_err(|e| anyhow!("--json parse: {e}"))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 fn merge_object(
     into: &mut serde_json::Map<String, serde_json::Value>,
     body: serde_json::Value,
@@ -1002,7 +1002,7 @@ fn merge_object(
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 fn other_kind(v: &serde_json::Value) -> &'static str {
     match v {
         serde_json::Value::Null => "null",
@@ -1018,7 +1018,7 @@ fn other_kind(v: &serde_json::Value) -> &'static str {
 /// Conservatively, only attempt JSON parse when the first char hints
 /// at a JSON literal — avoids surprising the user when their string
 /// happens to contain a colon or a brace.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 fn parse_value(s: &str) -> serde_json::Value {
     let looks_like_json = matches!(
         s.chars().next(),

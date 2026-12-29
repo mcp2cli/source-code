@@ -103,6 +103,43 @@ fn shim_help_warns_when_tool_not_in_allowed_list() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn shim_calls_tool_over_configured_unix_socket() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    write_cache(
+        dir.path(),
+        "demo",
+        &serde_json::json!({"name":"demo", "vsock_port":6001}),
+    );
+    let listener = UnixListener::bind(dir.path().join("demo.sock")).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["params"]["name"], "read-file");
+        stream
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}\n")
+            .unwrap();
+    });
+    let output = spawn_as(
+        "mcp-demo-read-file",
+        &["path=example"],
+        &[
+            ("MCP_CACHE_DIR", dir.path()),
+            ("MCP_SHIM_UNIX_DIR", dir.path()),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    server.join().unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["result"], true);
+}
+
 #[test]
 fn shim_without_help_reports_no_dial_target_when_env_unset() {
     // Without MCP_SHIM_UNIX_DIR or MCP_HOST_CID the
@@ -126,9 +163,9 @@ fn shim_without_help_reports_no_dial_target_when_env_unset() {
     );
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    #[cfg(not(target_os = "linux"))]
-    assert!(stderr.contains("requires Linux"), "stderr: {stderr}");
-    #[cfg(target_os = "linux")]
+    #[cfg(not(unix))]
+    assert!(stderr.contains("requires Unix"), "stderr: {stderr}");
+    #[cfg(unix)]
     assert!(
         stderr.contains("no dial target configured")
             && stderr.contains("MCP_SHIM_UNIX_DIR")

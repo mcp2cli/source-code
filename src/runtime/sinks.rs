@@ -260,6 +260,15 @@ impl CommandExecSink {
     }
 }
 
+#[cfg(windows)]
+fn windows_event_command(command: &str) -> tokio::process::Command {
+    let mut child = tokio::process::Command::new("cmd.exe");
+    child
+        .args(["/D", "/S", "/C"])
+        .raw_arg(format!(r#""{command}""#));
+    child
+}
+
 impl EventSink for CommandExecSink {
     fn emit(&self, event: &RuntimeEvent) {
         let json_str = match serde_json::to_string(event) {
@@ -276,9 +285,7 @@ impl EventSink for CommandExecSink {
 
         self.runtime.spawn(async move {
             #[cfg(windows)]
-            let mut child = tokio::process::Command::new("cmd.exe");
-            #[cfg(windows)]
-            child.args(["/D", "/S", "/C"]).raw_arg(&command);
+            let mut child = windows_event_command(&command);
             #[cfg(not(windows))]
             let mut child = tokio::process::Command::new("sh");
             #[cfg(not(windows))]
@@ -311,6 +318,34 @@ impl EventSink for CommandExecSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn event_command_preserves_quoted_executable_and_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("search text.exe");
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(system.join("System32/findstr.exe"), &executable).unwrap();
+        std::fs::write(
+            dir.path().join("input file.txt"),
+            "hello world\r\nother\r\n",
+        )
+        .unwrap();
+        let command = format!(
+            r#""{}" /L /C:"hello world" "input file.txt""#,
+            executable.display()
+        );
+        let output = windows_event_command(&command)
+            .current_dir(dir.path())
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "hello world"
+        );
+    }
 
     #[test]
     fn http_webhook_sink_serializes_event_to_json() {
