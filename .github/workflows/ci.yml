@@ -67,7 +67,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install   # the version in rust-toolchain.toml
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
 
   policy:
     # Workflow lint and security audit, and a secret scan of the history.

@@ -164,6 +164,9 @@ jobs:
 
   windows:
     needs: cut
+    defaults:
+      run:
+        shell: pwsh
     strategy:
       matrix:
         include:

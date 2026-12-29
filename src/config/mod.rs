@@ -1397,7 +1397,10 @@ pub(crate) mod tests {
         };
         let branded_layout = layout.for_config(&branded, "email");
         assert_ne!(branded_layout.data_root, layout.data_root);
-        assert!(branded_layout.data_root.ends_with("acme-mail"));
+        assert!(
+            branded_layout.data_root.ends_with("acme-mail")
+                || (cfg!(windows) && branded_layout.data_root.ends_with("acme-mail/data"))
+        );
         assert_ne!(
             branded_layout.token_store_path("email"),
             layout.token_store_path("email")
