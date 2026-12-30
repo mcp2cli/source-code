@@ -1,0 +1,5 @@
+# Windows: link the C runtime statically, so mcp2cli.exe runs on PCs without
+# the Visual C++ Redistributable (VCRUNTIME140.dll). Bazel does not read this
+# file; it builds only the Unix targets.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

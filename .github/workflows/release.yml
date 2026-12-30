@@ -205,6 +205,7 @@ jobs:
           Compress-Archive -Path $name -DestinationPath "dist/$name.zip"
           Expand-Archive "dist/$name.zip" -DestinationPath verify
           if ((& "verify/$name/mcp2cli.exe" --version) -ne "mcp2cli $version") { throw 'Unexpected version' }
+          ./tools/release/check-windows-exe.ps1 "verify/$name/mcp2cli.exe"
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name.zip" | Set-Content "dist/$name.zip.sha256" -Encoding ascii
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

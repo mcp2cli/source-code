@@ -68,6 +68,10 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install   # the version in rust-toolchain.toml
       - run: cargo test --locked --no-fail-fast
+      - name: The Windows executable needs no C runtime DLLs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tools/release/check-windows-exe.ps1 target/debug/mcp2cli.exe
 
   policy:
     # Workflow lint and security audit, and a secret scan of the history.

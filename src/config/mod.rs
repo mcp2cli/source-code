@@ -955,12 +955,14 @@ impl RuntimeLayout {
                     .map(|dirs| dirs.config_dir().to_path_buf())
             })
             .unwrap_or_else(|| home.join(".config/mcp2cli"));
+        // The local data directory: on Windows `%LOCALAPPDATA%`, so tokens do
+        // not travel with a roaming profile. Elsewhere it is the data directory.
         let data_root = std::env::var_os("MCP2CLI_DATA_DIR")
             .map(PathBuf::from)
             .or_else(|| {
                 project_dirs
                     .as_ref()
-                    .map(|dirs| dirs.data_dir().to_path_buf())
+                    .map(|dirs| dirs.data_local_dir().to_path_buf())
             })
             .unwrap_or_else(|| home.join(".local/share/mcp2cli"));
         let link_root = std::env::var_os("MCP2CLI_BIN_DIR")
@@ -993,7 +995,7 @@ impl RuntimeLayout {
             self.data_root.join("apps").join(name)
         } else {
             match ProjectDirs::from("", "", name) {
-                Some(dirs) => dirs.data_dir().to_path_buf(),
+                Some(dirs) => dirs.data_local_dir().to_path_buf(),
                 None => self.data_root.join("apps").join(name),
             }
         };

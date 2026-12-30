@@ -39,7 +39,9 @@ pub use events::{EventBroker, EventSink, MemoryEventSink, RuntimeEvent, StderrEv
 pub use host::{RuntimeHost, RuntimeServices};
 #[cfg(unix)]
 pub use sinks::UnixSocketSink;
-pub use sinks::{CommandExecSink, HttpWebhookSink, SseServerSink};
+#[cfg(windows)]
+pub use sinks::windows_system_program;
+pub use sinks::{CommandExecSink, HttpWebhookSink, SseServerSink, windows_event_command_problem};
 pub use snapshot::{InventorySnapshot, SNAPSHOT_SCHEMA_VERSION};
 pub use state::{
     AuthSessionRecord, AuthSessionState, CategoryFreshness, DiscoveryInventoryView, JobRecord,

@@ -52,8 +52,10 @@ Extract the Windows x64 or ARM64 release ZIP and add the folder containing
 `mcp2cli.exe` to `PATH`, or build from source with `cargo install --locked --path .`.
 Run commands directly: stdio and HTTP connections do not need a daemon.
 The daemon and `events.local_socket_path` require Unix sockets. Use HTTP or SSE
-for events instead, or configure an event command for `cmd.exe`. The VSOCK
-shim transport requires Linux.
+for events instead, or an event command, which runs under `cmd.exe` with delayed
+expansion: write `!MCP_EVENT_MESSAGE!`, not `%MCP_EVENT_MESSAGE%` (see
+[event commands on Windows](docs/usage-guide.md#event-commands-on-windows)).
+The VSOCK shim transport requires Linux.
 
 `link create` creates an `.exe` hard link, or a copy on a different volume.
 Recreate aliases with `--force` after replacing the executable.

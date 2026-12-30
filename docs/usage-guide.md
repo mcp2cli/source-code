@@ -933,6 +933,37 @@ events:
   command: "notify-send 'mcp2cli' '${MCP_EVENT_MESSAGE}'"
 ```
 
+##### Event commands on Windows
+
+On Windows the command runs as `cmd.exe /D /V:ON /S /C "<command>"`. The event
+text comes from the MCP server, so it must never become part of the command
+line:
+
+- Write `!MCP_EVENT_MESSAGE!`, not `%MCP_EVENT_MESSAGE%`. cmd expands `%...%`
+  before it reads `&`, `|`, `>` and quotes, so a message such as `x & calc.exe`
+  would run `calc.exe`; quoting does not help, as the JSON has quotes of its
+  own. `!...!` is expanded afterwards and stays plain text.
+- Do not pass the variables through `call` or another `cmd`, which parse them
+  again.
+- Do not put `!MCP_EVENT_...!` into code for an interpreter
+  (`powershell -Command "...!MCP_EVENT_MESSAGE!..."`, `bash -c`, `python -c`):
+  the text would run as code there. Let the program read the environment
+  variable.
+- A `.bat` or `.cmd` script parses its arguments again too. Let it read the
+  variable instead, after `setlocal EnableDelayedExpansion`, as
+  `!MCP_EVENT_JSON!`; or use PowerShell, which reads `$env:MCP_EVENT_JSON`.
+
+mcp2cli refuses, with a warning, a command that uses `%MCP_EVENT_...%`, that
+uses `call` or `cmd` with the event variables, or that passes
+`!MCP_EVENT_...!` to PowerShell, bash, WSL, Python or Node. These checks catch
+the usual mistakes, not every one: whatever the command does with the text is
+up to it.
+
+```yaml
+events:
+  command: 'powershell -NoProfile -Command "$env:MCP_EVENT_JSON | Out-File -Append -Encoding utf8 $env:LOCALAPPDATA\mcp2cli-events.log"'
+```
+
 ### How MCP server notifications are handled
 
 During MCP operations, the server may send JSON-RPC notifications that mcp2cli

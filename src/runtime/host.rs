@@ -484,7 +484,14 @@ impl RuntimeHost {
             }
 
             if let Some(command) = &events.command {
-                sinks.push(Arc::new(super::CommandExecSink::new(command.clone())));
+                #[cfg(windows)]
+                let problem = super::windows_event_command_problem(command);
+                #[cfg(not(windows))]
+                let problem: Option<String> = None;
+                match problem {
+                    Some(problem) => tracing::warn!("events.command is not run: {problem}"),
+                    None => sinks.push(Arc::new(super::CommandExecSink::new(command.clone()))),
+                }
             }
         }
 
@@ -600,16 +607,17 @@ impl RuntimeHost {
             })?;
         }
 
+        // A hard link where the volume has them; a copy where it does not
+        // (another volume, FAT32/exFAT, many network shares), whatever error
+        // the hard link fails with.
         #[cfg(windows)]
-        if let Err(error) = fs::hard_link(&target_path, &link_path) {
-            if error.kind() != std::io::ErrorKind::CrossesDevices {
-                return Err(error).with_context(|| {
-                    format!("failed to create hard link {}", link_path.display())
-                });
-            }
-            let mut source = fs::File::open(&target_path)?;
-            let mut alias = fs::File::create_new(&link_path)?;
-            std::io::copy(&mut source, &mut alias)?;
+        if let Err(link_error) = fs::hard_link(&target_path, &link_path) {
+            copy_executable(&target_path, &link_path).with_context(|| {
+                format!(
+                    "failed to create {} (hard link: {link_error})",
+                    link_path.display()
+                )
+            })?;
         }
 
         Ok((link_path, target_path))
@@ -789,6 +797,24 @@ impl RuntimeHost {
 ///
 /// The cache directory is overridable via the `MCP_CACHE_DIR`
 /// environment variable so unit tests don't need a real `/run/mcp`.
+/// Copy the executable to `alias`; on failure, remove the partial copy.
+#[cfg(windows)]
+fn copy_executable(source: &Path, alias: &Path) -> Result<()> {
+    let copied = (|| -> std::io::Result<()> {
+        let mut from = fs::File::open(source)?;
+        let mut to = fs::File::create_new(alias)?;
+        std::io::copy(&mut from, &mut to)?;
+        to.sync_all()
+    })();
+    if let Err(error) = copied {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = fs::remove_file(alias);
+        }
+        return Err(error).context("copy failed");
+    }
+    Ok(())
+}
+
 fn run_mcp_shim(
     server: &str,
     tool: &str,
