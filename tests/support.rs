@@ -16,6 +16,7 @@ pub fn python_command() -> String {
             .expect("MCP2CLI_TEST_PYTHON should name an existing interpreter")
             .display()
             .to_string(),
+        Err(_) if cfg!(windows) => "python".to_string(),
         Err(_) => "python3".to_string(),
     }
 }
@@ -34,7 +35,7 @@ pub fn everything_server() -> &'static Path {
     ENTRY.get_or_init(|| {
         let prefix =
             std::env::temp_dir().join(format!("mcp2cli-test-server.{}", std::process::id()));
-        let status = Command::new("npm")
+        let status = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
             .args([
                 "install",
                 "--no-audit",
@@ -92,13 +93,14 @@ server:
     command: node
     args:
       - '{server}'
-    cwd: /tmp
+    cwd: '{cwd}'
     env: {{}}
 events:
   enable_stdio_events: false
 "#,
             name = name,
             server = everything_server().display(),
+            cwd = self.dir.path().display(),
         );
         std::fs::write(&path, yaml).expect("config should be written");
         path

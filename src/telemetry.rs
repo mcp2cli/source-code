@@ -894,13 +894,25 @@ mod tests {
     /// Stands in for the collector so shipping can be exercised without
     /// a real network call.
     fn accept_one_and_reply_ok(listener: std::net::TcpListener) {
-        use std::io::Read;
+        use std::io::{BufRead, BufReader, Read};
         let (mut stream, _) = listener.accept().unwrap();
-        let mut buf = [0_u8; 8192];
-        // Best-effort drain — we don't need the body, just to let the
-        // client finish writing before we reply.
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = stream.read(&mut buf);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut length = None;
+        for line in reader.by_ref().lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        reader.read_exact(&mut vec![0; length.unwrap()]).unwrap();
         let _ =
             stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
     }

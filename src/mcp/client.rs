@@ -468,6 +468,7 @@ pub async fn build_client(
     config: Option<&ResolvedAppConfig>,
 ) -> Result<Box<dyn McpClient>> {
     // If a daemon is running for this config, use the daemon client
+    #[cfg(unix)]
     if let Some(config) = config
         && let Ok(Some(info)) = crate::runtime::daemon::daemon_status(layout, &config.name)
     {
@@ -5492,11 +5493,13 @@ fn task_result(remote_task_id: &str, task: &DemoTaskState, message: String) -> M
 // Daemon MCP client — delegates operations to a running daemon via Unix socket
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
 struct DaemonMcpClient {
     config_name: String,
     socket_path: std::path::PathBuf,
 }
 
+#[cfg(unix)]
 #[async_trait]
 impl McpClient for DaemonMcpClient {
     async fn metadata(&self, app_id: &str) -> Result<ConnectionMetadata> {

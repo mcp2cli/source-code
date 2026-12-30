@@ -945,9 +945,7 @@ pub struct RuntimeLayout {
 impl RuntimeLayout {
     pub fn discover() -> Self {
         let project_dirs = ProjectDirs::from("org", "tsok", "mcp2cli");
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
 
         let config_root = std::env::var_os("MCP2CLI_CONFIG_DIR")
             .map(PathBuf::from)
@@ -957,12 +955,14 @@ impl RuntimeLayout {
                     .map(|dirs| dirs.config_dir().to_path_buf())
             })
             .unwrap_or_else(|| home.join(".config/mcp2cli"));
+        // The local data directory: on Windows `%LOCALAPPDATA%`, so tokens do
+        // not travel with a roaming profile. Elsewhere it is the data directory.
         let data_root = std::env::var_os("MCP2CLI_DATA_DIR")
             .map(PathBuf::from)
             .or_else(|| {
                 project_dirs
                     .as_ref()
-                    .map(|dirs| dirs.data_dir().to_path_buf())
+                    .map(|dirs| dirs.data_local_dir().to_path_buf())
             })
             .unwrap_or_else(|| home.join(".local/share/mcp2cli"));
         let link_root = std::env::var_os("MCP2CLI_BIN_DIR")
@@ -995,7 +995,7 @@ impl RuntimeLayout {
             self.data_root.join("apps").join(name)
         } else {
             match ProjectDirs::from("", "", name) {
-                Some(dirs) => dirs.data_dir().to_path_buf(),
+                Some(dirs) => dirs.data_local_dir().to_path_buf(),
                 None => self.data_root.join("apps").join(name),
             }
         };
@@ -1399,7 +1399,10 @@ pub(crate) mod tests {
         };
         let branded_layout = layout.for_config(&branded, "email");
         assert_ne!(branded_layout.data_root, layout.data_root);
-        assert!(branded_layout.data_root.ends_with("acme-mail"));
+        assert!(
+            branded_layout.data_root.ends_with("acme-mail")
+                || (cfg!(windows) && branded_layout.data_root.ends_with("acme-mail/data"))
+        );
         assert_ne!(
             branded_layout.token_store_path("email"),
             layout.token_store_path("email")

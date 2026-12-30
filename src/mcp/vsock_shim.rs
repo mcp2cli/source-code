@@ -28,6 +28,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -69,8 +70,10 @@ pub fn target_from_env(server: &str, vsock_port: u32) -> Option<DialTarget> {
 
 // ---------------- AF_VSOCK dial ----------------
 
+#[cfg(target_os = "linux")]
 const AF_VSOCK: libc::c_int = 40;
 
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct SockaddrVm {
     svm_family: u16,
@@ -81,6 +84,7 @@ struct SockaddrVm {
     svm_zero: [u8; 3],
 }
 
+#[cfg(target_os = "linux")]
 fn dial_vsock(cid: u32, port: u32) -> Result<OwnedFd> {
     // SAFETY: socket()/connect() are plain FFI; return codes checked;
     // fd wrapped in OwnedFd immediately so it cannot leak.
@@ -120,6 +124,7 @@ fn dial_vsock(cid: u32, port: u32) -> Result<OwnedFd> {
 #[derive(Debug)]
 pub enum DialStream {
     Unix(UnixStream),
+    #[cfg(target_os = "linux")]
     Vsock(OwnedFd),
 }
 
@@ -127,6 +132,7 @@ impl DialStream {
     pub fn try_clone(&self) -> Result<DialStream> {
         match self {
             DialStream::Unix(u) => Ok(DialStream::Unix(u.try_clone()?)),
+            #[cfg(target_os = "linux")]
             DialStream::Vsock(fd) => {
                 let dup = fd.try_clone().context("dup(AF_VSOCK fd)")?;
                 Ok(DialStream::Vsock(dup))
@@ -137,6 +143,7 @@ impl DialStream {
     pub fn shutdown_write(&self) -> Result<()> {
         match self {
             DialStream::Unix(u) => Ok(u.shutdown(std::net::Shutdown::Write)?),
+            #[cfg(target_os = "linux")]
             DialStream::Vsock(fd) => {
                 let rc = unsafe { libc::shutdown(fd.as_raw_fd(), libc::SHUT_WR) };
                 if rc != 0 {
@@ -155,6 +162,7 @@ impl Read for DialStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
             DialStream::Unix(u) => u.read(buf),
+            #[cfg(target_os = "linux")]
             DialStream::Vsock(fd) => {
                 let n =
                     unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len()) };
@@ -171,6 +179,7 @@ impl Write for DialStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
             DialStream::Unix(u) => u.write(buf),
+            #[cfg(target_os = "linux")]
             DialStream::Vsock(fd) => {
                 let n = unsafe { libc::write(fd.as_raw_fd(), buf.as_ptr() as *const _, buf.len()) };
                 if n < 0 {
@@ -183,6 +192,7 @@ impl Write for DialStream {
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
             DialStream::Unix(u) => u.flush(),
+            #[cfg(target_os = "linux")]
             DialStream::Vsock(_) => Ok(()),
         }
     }
@@ -196,7 +206,12 @@ pub fn dial(target: &DialTarget) -> Result<DialStream> {
                 .with_context(|| format!("connect unix socket {}", path.display()))?;
             Ok(DialStream::Unix(s))
         }
+        #[cfg(target_os = "linux")]
         DialTarget::Vsock { cid, port } => Ok(DialStream::Vsock(dial_vsock(*cid, *port)?)),
+        #[cfg(not(target_os = "linux"))]
+        DialTarget::Vsock { .. } => Err(anyhow!(
+            "AF_VSOCK requires Linux; set MCP_SHIM_UNIX_DIR to use a Unix socket"
+        )),
     }
 }
 

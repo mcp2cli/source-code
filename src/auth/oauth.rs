@@ -1176,18 +1176,42 @@ fn pkce_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(digest)
 }
 
-fn open_browser(url: &str, configured_command: Option<&str>) -> Result<()> {
-    let mut parts: Vec<&str> = configured_command
-        .map(str::split_whitespace)
-        .map(Iterator::collect)
+/// The URL a browser may be started with: `http` or `https` with a host, and
+/// nothing else.
+///
+/// The URL comes from the server (an authorization endpoint, an elicitation),
+/// and the platform openers start whatever it names: `rundll32
+/// url.dll,FileProtocolHandler` runs `file:` and UNC paths to programs, and
+/// `open` / `xdg-open` hand other schemes to whichever app registered them.
+/// The URL is passed on as `Url` serializes it, so it has no spaces or quotes.
+pub(crate) fn browser_url(url: &str) -> Result<Url> {
+    let parsed = Url::parse(url).with_context(|| format!("not a valid URL: {url}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(anyhow!(
+            "refusing to open a {}: URL in a browser; only http and https URLs are opened",
+            parsed.scheme()
+        ));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(anyhow!("refusing to open a URL without a host: {url}"));
+    }
+    Ok(parsed)
+}
+
+pub(crate) fn open_browser(url: &str, configured_command: Option<&str>) -> Result<()> {
+    let url = browser_url(url)?;
+    let mut parts: Vec<String> = configured_command
+        .map(|command| command.split_whitespace().map(str::to_owned).collect())
         .unwrap_or_default();
     if parts.is_empty() {
         parts.push(default_browser_command()?);
+        #[cfg(windows)]
+        parts.push("url.dll,FileProtocolHandler".to_owned());
     }
     let command = parts.remove(0);
-    Command::new(command)
+    Command::new(&command)
         .args(parts)
-        .arg(url)
+        .arg(url.as_str())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -1195,18 +1219,18 @@ fn open_browser(url: &str, configured_command: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn default_browser_command() -> Result<&'static str> {
+fn default_browser_command() -> Result<String> {
     #[cfg(target_os = "macos")]
     {
-        Ok("open")
+        Ok("open".to_owned())
     }
     #[cfg(target_os = "linux")]
     {
-        Ok("xdg-open")
+        Ok("xdg-open".to_owned())
     }
     #[cfg(target_os = "windows")]
     {
-        Ok("cmd")
+        Ok(crate::runtime::windows_system_program("rundll32.exe"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -1217,7 +1241,44 @@ fn default_browser_command() -> Result<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn only_http_and_https_urls_reach_the_browser() {
+        for url in [
+            "https://auth.example.com/authorize?x=1",
+            "http://127.0.0.1:8080/cb",
+        ] {
+            assert!(browser_url(url).is_ok(), "{url}");
+        }
+        for url in [
+            "file:///C:/Users/me/Downloads/x.exe",
+            r"\\attacker\share\update.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "javascript:alert(1)",
+            "ms-settings:privacy",
+            "smb://attacker/share/x.exe",
+            "data:text/html,<script>1</script>",
+            "https://",
+            "not a url",
+        ] {
+            assert!(browser_url(url).is_err(), "{url} must be refused");
+        }
+    }
+
+    #[test]
+    fn a_refused_url_starts_no_program() {
+        // The command would fail to start; the error must be the refusal.
+        let error = open_browser("file:///etc/passwd", Some("/nonexistent/browser")).unwrap_err();
+        assert!(error.to_string().contains("refusing"), "{error}");
+    }
+
+    #[test]
+    fn the_url_is_passed_on_without_spaces_or_quotes() {
+        let url = browser_url("https://example.com/a b?q=\"x\" y").unwrap();
+        assert!(!url.as_str().contains([' ', '"']), "{url}");
+    }
 
     #[test]
     fn pkce_challenge_matches_rfc7636_vector() {
@@ -1612,6 +1673,7 @@ mod tests {
 
     /// Knobs for the fake authorization server. JSON fragments may use
     /// `{base}` for the server's own origin.
+    #[cfg(unix)]
     #[derive(Clone)]
     struct FakeAs {
         /// Extra AS metadata members (a JSON fragment starting with `,`).
@@ -1626,6 +1688,7 @@ mod tests {
         token_body: &'static str,
     }
 
+    #[cfg(unix)]
     impl Default for FakeAs {
         fn default() -> Self {
             Self {
@@ -1640,8 +1703,10 @@ mod tests {
     }
 
     /// Everything the fake server saw, as raw HTTP requests.
+    #[cfg(unix)]
     type Requests = Arc<Mutex<Vec<String>>>;
 
+    #[cfg(unix)]
     fn requests_to(requests: &Requests, path: &str) -> Vec<String> {
         requests
             .lock()
@@ -1657,11 +1722,13 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     fn body_of(request: &str) -> &str {
         request.split("\r\n\r\n").nth(1).unwrap_or("")
     }
 
     /// Start the fake server on a detached thread; returns its base URL.
+    #[cfg(unix)]
     fn start_fake_as(fake: FakeAs) -> (String, Requests) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -2058,6 +2125,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn write_response(
         stream: &mut std::net::TcpStream,
         status: &str,
@@ -2079,6 +2147,7 @@ mod tests {
         let _ = stream.write_all(response.as_bytes());
     }
 
+    #[cfg(unix)]
     fn read_test_request(stream: &mut std::net::TcpStream) -> String {
         stream
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -2098,6 +2167,7 @@ mod tests {
         String::from_utf8_lossy(&request).to_string()
     }
 
+    #[cfg(unix)]
     fn has_complete_http_request(request: &[u8]) -> bool {
         let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
             return false;

@@ -162,10 +162,62 @@ jobs:
           path: ${{ runner.temp }}/dist
           if-no-files-found: error
 
+  windows:
+    needs: cut
+    defaults:
+      run:
+        shell: pwsh
+    strategy:
+      matrix:
+        include:
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.cut.outputs.ref || github.sha }}
+      - if: inputs.dry-run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dry-run-patch
+          path: ${{ runner.temp }}
+      - name: Apply the dry-run version change
+        if: inputs.dry-run
+        run: git apply "$env:RUNNER_TEMP/dry-run.patch"
+      - run: rustup toolchain install
+      - name: Build, package and verify the Windows executable
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $name = "mcp2cli-$version-$env:TARGET"
+          rustup target add $env:TARGET
+          cargo build --release --locked --target $env:TARGET --bin mcp2cli
+          New-Item -ItemType Directory -Path $name, dist
+          Copy-Item "target/$env:TARGET/release/mcp2cli.exe", LICENSE, README.md $name
+          Compress-Archive -Path $name -DestinationPath "dist/$name.zip"
+          Expand-Archive "dist/$name.zip" -DestinationPath verify
+          if ((& "verify/$name/mcp2cli.exe" --version) -ne "mcp2cli $version") { throw 'Unexpected version' }
+          ./tools/release/check-windows-exe.ps1 "verify/$name/mcp2cli.exe"
+          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content "dist/$name.zip.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.runner }}
+          path: dist
+          if-no-files-found: error
+
   # npm packages from the archives, and the crate. Dry run: pack and check
   # only. Real release: the publish jobs below.
   packages:
-    needs: [cut, build]
+    needs: [cut, build, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

@@ -20,6 +20,8 @@ last tag asks for a bump; the version then gets a patch bump).
 3. **build**: `bazel build //:dist_<triple>` on GitHub-hosted runners, one
    `tar.xz` per target. `tools/release/verify-archive.sh` checks that each
    binary has the right CPU and C library (musl builds must be static).
+   **windows** builds native MSVC ZIPs with Cargo and checks the version of
+   each extracted executable before uploading it with a SHA-256 sidecar.
 4. **packages**: assembles the npm packages (`tools/npm/build.mjs`).
 5. **github-release**: signs and attests the archives and creates the GitHub
    Release with the notes from the cut.
@@ -70,13 +72,12 @@ planned version.
 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | dynamic (glibc) |
 | `aarch64-apple-darwin` | `macos-15` | Mach-O arm64 |
 | `x86_64-apple-darwin` | `macos-15` (cross) | Mach-O x86_64 |
+| `x86_64-pc-windows-msvc` | `windows-2025` | PE x64 |
+| `aarch64-pc-windows-msvc` | `windows-11-arm` | PE ARM64 |
 
-Build one locally: `bazel build //:dist_<triple> --config=<triple>`.
-
-Windows is not yet supported — `daemon` mode depends on Unix
-sockets (`src/runtime/daemon.rs`) and symlink install uses
-`#[cfg(unix)]` blocks. Add a Windows target only after those
-codepaths grow fallbacks.
+Build locally with `bazel build //:dist_<triple> --config=<triple>` on Unix
+or `cargo build --locked --release --target <triple>` on Windows. The ZIPs
+are GitHub Release assets only; npm and Homebrew still use the Unix archives.
 
 The musl builds use the hermetic `toolchains_musl` compiler, so they
 need no system packages.
